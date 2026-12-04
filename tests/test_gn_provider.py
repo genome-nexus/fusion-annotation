@@ -532,3 +532,66 @@ def test_domain_warning_does_not_leak_between_calls():
 
     assert "first-call warning" in first["warnings"]
     assert second["warnings"] == []
+
+
+# ---------------------------------------------------------------------------
+# Chromosome resolution: static map + NCBI fallback (TFG::ADGRG7 regression)
+# ---------------------------------------------------------------------------
+import requests  # noqa: E402
+from fusion_annotation import gn_provider as _gn  # noqa: E402
+
+
+def _resp(status, payload=None):
+    r = requests.Response()
+    r.status_code = status
+    r._content = json.dumps(payload or {}).encode()
+    return r
+
+
+@pytest.fixture()
+def _fresh_ncbi_cache():
+    _gn._NCBI_CHROM_CACHE.clear()
+    yield
+    _gn._NCBI_CHROM_CACHE.clear()
+
+
+def test_static_map_resolves_tfg_and_adgrg7_without_network():
+    p = _make_gn_provider_with_fixture("grch38")
+    with patch("fusion_annotation.gn_provider._ncbi_chrom") as ncbi:
+        assert p._resolve_chrom("TFG") == "chr3"
+        assert p._resolve_chrom("ADGRG7") == "chr3"
+    ncbi.assert_not_called()
+
+
+def test_ncbi_chrom_retries_on_429_then_succeeds(_fresh_ncbi_cache):
+    seq = [_resp(429), _resp(200, {"esearchresult": {"idlist": ["123"]}}),
+           _resp(200, {"result": {"123": {"chromosome": "7"}}})]
+    with patch("fusion_annotation.rest_provider.requests.request", side_effect=seq) as req, \
+            patch("fusion_annotation.rest_provider.time.sleep"):
+        assert _gn._ncbi_chrom("NOTINMAP") == "7"
+    assert req.call_count == 3
+
+
+def test_ncbi_chrom_caches_across_calls(_fresh_ncbi_cache):
+    seq = [_resp(200, {"esearchresult": {"idlist": ["123"]}}),
+           _resp(200, {"result": {"123": {"chromosome": "7"}}})]
+    with patch("fusion_annotation.rest_provider.requests.request", side_effect=seq) as req:
+        assert _gn._ncbi_chrom("NOTINMAP") == "7"
+        assert _gn._ncbi_chrom("notinmap") == "7"
+    assert req.call_count == 2
+
+
+def test_resolve_chrom_reports_ncbi_failure_not_unknown_gene(_fresh_ncbi_cache):
+    p = _make_gn_provider_with_fixture("grch38")
+    with patch("fusion_annotation.rest_provider.requests.request", return_value=_resp(429)), \
+            patch("fusion_annotation.rest_provider.time.sleep"):
+        with pytest.raises(ValueError, match="NCBI.*lookup failed.*rate-limiting"):
+            p._resolve_chrom("NOTINMAP")
+
+
+def test_resolve_chrom_unknown_gene_says_no_match(_fresh_ncbi_cache):
+    p = _make_gn_provider_with_fixture("grch38")
+    with patch("fusion_annotation.rest_provider.requests.request",
+               return_value=_resp(200, {"esearchresult": {"idlist": []}})):
+        with pytest.raises(ValueError, match="no matching human gene"):
+            p._resolve_chrom("NOTAGENE")
