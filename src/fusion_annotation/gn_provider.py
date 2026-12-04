@@ -63,7 +63,7 @@ _NCBI_ESUMMARY = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
 # network call. NCBI esummary is used as a fallback for unlisted genes.
 # ---------------------------------------------------------------------------
 _GENE_CHROM: dict[str, str] = {
-    "ABL1": "9",    "ABL2": "1",    "AKT1": "14",   "AKT2": "19",   "AKT3": "1",
+    "ABL1": "9",    "ABL2": "1",    "ADGRG7": "3",  "AKT1": "14",   "AKT2": "19",   "AKT3": "1",
     "ALK": "2",     "APC": "5",     "AR": "X",      "ARID1A": "1",  "ARID1B": "6",
     "ASXL1": "20",  "ASXL2": "2",   "ATM": "11",    "ATRX": "X",    "AXIN1": "16",
     "AXIN2": "17",  "AXL": "19",    "BARD1": "2",   "BCL2": "18",   "BCL6": "3",
@@ -102,7 +102,7 @@ _GENE_CHROM: dict[str, str] = {
     "SMARCA4": "19","SMARCB1": "22","SS18": "18",   "SS18L1": "20", "SSX1": "X",
     "SSX2": "X",    "STAG2": "X",   "STAT3": "17",  "STAT5A": "17", "STAT5B": "17",
     "STK11": "19",  "SUFU": "10",   "TACC3": "4",   "TCF3": "19",   "TET2": "4",
-    "TGFBR1": "9",  "TGFBR2": "3",  "TMPRSS2": "21","TP53": "17",   "TPM3": "1",
+    "TFG": "3",      "TGFBR1": "9",  "TGFBR2": "3",  "TMPRSS2": "21","TP53": "17",   "TPM3": "1",
     "TRA": "14",    "TRB": "7",     "TRD": "14",    "TRG": "7",     "TSC1": "9",
     "TSC2": "16",   "U2AF1": "21",  "VHL": "3",     "WT1": "11",    "ZRSR2": "X",
 }
@@ -112,21 +112,36 @@ _GENE_CHROM: dict[str, str] = {
 _REGION_FETCH_MAX_SPAN_BP = 2_000_000
 
 
+# Successful NCBI lookups, shared across provider instances. Providers are
+# short-lived (one per request on the servers), so a per-instance cache never
+# survives long enough to spare NCBI's unauthenticated 3 requests/second limit.
+_NCBI_CHROM_CACHE: dict[str, str] = {}
+
+
 def _ncbi_chrom(symbol: str) -> str | None:
-    """Resolve gene symbol → chromosome via NCBI esearch + esummary (fallback)."""
-    try:
-        params = f"db=gene&term={symbol}[Gene+Name]+AND+human[Organism]+AND+alive[prop]&retmode=json&retmax=1"
-        req = urllib.request.Request(f"{_NCBI_ESEARCH}?{params}", headers=dict(_UA))
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ids = json.loads(resp.read()).get("esearchresult", {}).get("idlist", [])
-        if not ids:
-            return None
-        req2 = urllib.request.Request(f"{_NCBI_ESUMMARY}?db=gene&id={ids[0]}&retmode=json", headers=dict(_UA))
-        with urllib.request.urlopen(req2, timeout=10) as resp2:
-            doc = json.loads(resp2.read()).get("result", {}).get(ids[0], {})
-        return doc.get("chromosome") or None
-    except Exception:
+    """Resolve gene symbol -> chromosome via NCBI esearch + esummary (fallback).
+
+    Returns None when NCBI has no matching gene. Raises on transport failures
+    (after the shared retry/backoff for 429 and 5xx) so callers can tell "gene
+    not found" from "NCBI unreachable or rate-limiting".
+    """
+    key = symbol.upper()
+    if key in _NCBI_CHROM_CACHE:
+        return _NCBI_CHROM_CACHE[key]
+    search = _request_with_retry(
+        "GET", _NCBI_ESEARCH, headers=dict(_UA), timeout=10,
+        params={"db": "gene", "term": f"{symbol}[Gene Name] AND human[Organism] AND alive[prop]",
+                "retmode": "json", "retmax": 1})
+    ids = search.json().get("esearchresult", {}).get("idlist", [])
+    if not ids:
         return None
+    summary = _request_with_retry(
+        "GET", _NCBI_ESUMMARY, headers=dict(_UA), timeout=10,
+        params={"db": "gene", "id": ids[0], "retmode": "json"})
+    chrom = summary.json().get("result", {}).get(ids[0], {}).get("chromosome") or None
+    if chrom:
+        _NCBI_CHROM_CACHE[key] = chrom
+    return chrom
 
 
 def _chrom_to_ucsc(ncbi_chrom: str) -> str:
@@ -256,13 +271,21 @@ class GenomeNexusDataProvider:
         if sym in self._chrom_cache:
             return self._chrom_cache[sym]
         # NCBI esummary fallback
-        ncbi = _ncbi_chrom(gene_symbol)
+        try:
+            ncbi = _ncbi_chrom(gene_symbol)
+        except requests.RequestException as e:
+            raise ValueError(
+                f"could not determine chromosome for gene {gene_symbol!r}: the NCBI "
+                f"eutils lookup failed ({type(e).__name__}: {e}). It may be rate-limiting "
+                "or unreachable; retry shortly, or add the gene to the static "
+                "_GENE_CHROM map.") from e
         if ncbi:
             self._chrom_cache[sym] = _chrom_to_ucsc(ncbi)
             return self._chrom_cache[sym]
         raise ValueError(
-            f"could not determine chromosome for gene {gene_symbol!r}; "
-            "add it to the static _GENE_CHROM map or ensure NCBI eutils is reachable.")
+            f"could not determine chromosome for gene {gene_symbol!r}: NCBI has no "
+            "matching human gene. Check the symbol, or add it to the static "
+            "_GENE_CHROM map.")
 
     def _fetch_gn_tx(self, gene_or_tx: str) -> tuple[dict, bool]:
         """Fetch raw GN transcript dict; return (data, is_canonical)."""
