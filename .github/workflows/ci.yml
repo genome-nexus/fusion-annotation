@@ -7,7 +7,9 @@ jobs:
   # Core engine: zero-dependency, must pass on the full supported Python range.
   # Server-only tests self-skip here (their deps aren't installed).
   test:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which has no Python 3.9 build for
+    # setup-python. Move off 24.04 together with dropping 3.9 support.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.11", "3.12"]

@@ -42,7 +42,10 @@ docs = ["matplotlib>=3.7"]
 server = ["requests>=2.31", "mcp>=1.9,<2", "starlette>=0.37", "uvicorn>=0.30", "matplotlib>=3.7"]
 # Standalone public REST API (api/app.py) for the web UI — FastAPI + per-IP
 # rate limiting, backed by the same providers as the MCP server.
-api = ["requests>=2.31", "fastapi>=0.110", "uvicorn>=0.30", "slowapi>=0.1.9", "anthropic>=0.40"]
+# opentelemetry-api<1.46: fastapi>=0.165 calls opentelemetry's _logs.get_logger()
+# with a signature that 1.46.0 does not accept, which makes every request raise
+# TypeError. Drop the cap once fastapi/opentelemetry-api are compatible again.
+api = ["requests>=2.31", "fastapi>=0.110", "opentelemetry-api<1.46", "uvicorn>=0.30", "slowapi>=0.1.9", "anthropic>=0.40"]
 
 [project.urls]
 Homepage = "https://github.com/genome-nexus/fusion-annotation"
