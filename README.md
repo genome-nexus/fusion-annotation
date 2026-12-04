@@ -222,6 +222,15 @@ To use it from Claude.ai or Claude Desktop as a remote connector:
 2. Add a **custom connector** with URL `https://<your-cloud-run-url>/mcp`.
 3. Connect, then call the `annotate_gene_fusion` tool.
 
+The server also serves the [`fusion-oncogenicity-scoring`](.claude/skills/fusion-oncogenicity-scoring/SKILL.md)
+skill (VICC GFO point-based criteria, a draft) as an MCP **prompt**
+(`score_fusion_oncogenicity`: `five_gene`, `three_gene`, `neoplasm`, optional
+`five_exon` / `three_exon`) and as a readable **resource**
+(`skill://fusion-oncogenicity-scoring`). In Claude.ai or Claude Desktop, pick the
+prompt from the connector's menu; the instructions tell Claude to call
+`annotate_gene_fusion` first and score from its output. The text is read from
+`.claude/skills/` at startup, so the Claude Code skill and the server stay in sync.
+
 `annotate_gene_fusion` accepts:
 
 ```json
