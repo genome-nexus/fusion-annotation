@@ -26,7 +26,7 @@ npm run dev                # http://localhost:5173, proxies /api to :8080
 
 ## Configuration
 
-`VITE_API_BASE_URL` — base URL of the deployed API (e.g. a Cloud Run URL).
+`VITE_API_BASE_URL` — base URL of the deployed API (`https://fusion-annotation.genomenexus.org`).
 Vite inlines env vars into the built JS bundle at **build** time, so this
 must be set before `npm run build`, not at container/hosting runtime (there
 is no runtime container for the web UI — see below). See `.env.example`.
@@ -43,8 +43,8 @@ Deployed to **GitHub Pages** (static hosting, no container) at
 [`deploy-on-release.yml`](../.github/workflows/deploy-on-release.yml)
 (automatic on every published release) or
 [`deploy-api-web.yml`](../.github/workflows/deploy-api-web.yml) (manual
-trigger). Both build with `VITE_API_BASE_URL` set to the just-deployed API's
-Cloud Run URL, then publish `dist/` to the `gh-pages` branch (Pages' classic
+trigger). Both build with `VITE_API_BASE_URL` set to the API's URL
+(`https://fusion-annotation.genomenexus.org`), then publish `dist/` to the `gh-pages` branch (Pages' classic
 branch-based source — Settings → Pages → Source: "Deploy from a branch").
 That means the live site always reflects exactly the commit that was last
 released or manually redeployed, decoupled from wherever `main` has moved

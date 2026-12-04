@@ -198,17 +198,15 @@ docstring for a FastMCP example.
 
 ### Using the deployed MCP server
 
-A hosted copy of the server is live. To get the URL, check the latest
-[deploy workflow run](https://github.com/genome-nexus/fusion-annotation/actions/workflows/deploy-mcp-server.yml)
-or the Cloud Run console.
+The server runs on Kubernetes (Argo CD, `knowledgesystems-k8s-deployment`).
 
-- MCP endpoint: `https://<your-cloud-run-url>/mcp`
-- Health check: `https://<your-cloud-run-url>/health`
+- MCP endpoint: `https://fusion-annotation-mcp.genomenexus.org/mcp`
+- Health check: `https://fusion-annotation-mcp.genomenexus.org/health`
 
 **Backend.** The server defaults to `GenomeNexusDataProvider` (Genome Nexus + UCSC +
 CIViC), which reduces per-call latency from ~50–95 s to ~1–2 s. To use the legacy
-Ensembl-backed provider, set `FUSION_ANNOTATION_PROVIDER=rest` in the Cloud Run
-service environment.
+Ensembl-backed provider, set `FUSION_ANNOTATION_PROVIDER=rest` in the
+server's container environment.
 
 > **Note on canonical transcripts.** GN's canonical transcript can differ from
 > Ensembl's for some genes (confirmed: ROS1 uses `ENST00000368508` on GN vs
@@ -469,22 +467,26 @@ python api/app.py                 # serves on :8080 by default
 cd web && npm install && npm run dev   # proxies /api to localhost:8080
 ```
 
-Deploy the API manually to Cloud Run with `api/deploy.sh` (same pattern as
-`server/deploy.sh` for the MCP server); build+deploy the web UI manually with
-`cd web && npm run build`, publishing `dist/` to the `gh-pages` branch. Or
-automatically: every published GitHub Release triggers
+The API and MCP server run on Kubernetes, managed by Argo CD from
+`argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation` in
+[knowledgesystems-k8s-deployment](https://github.com/knowledgesystems/knowledgesystems-k8s-deployment).
+Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
-builds and deploys all three (MCP server + API to Cloud Run, web UI to
-GitHub Pages) — the API's URL is baked into the web build, and the API's
-CORS allowlist is locked to the Pages origin
-(`https://genome-nexus.github.io`), which is fixed and known in advance. For
-an ad-hoc redeploy between releases (e.g. to pick up a config change),
-trigger [`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml)
-manually. The deployed web UI lives at
-`https://genome-nexus.github.io/fusion-annotation/`; to find the deployed
-API's URL, check the latest
-[`deploy-on-release` workflow run](https://github.com/genome-nexus/fusion-annotation/actions/workflows/deploy-on-release.yml)
-or the Cloud Run console.
+pushes `genomenexus/fusion-annotation-api` and
+`genomenexus/fusion-annotation-mcp` images tagged with the release tag, and
+deploys the web UI to GitHub Pages. Rolling a release out means bumping the
+pinned image tags in `knowledgesystems-k8s-deployment`. For an ad-hoc build
+between releases, trigger
+[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually; it
+pushes SHA-tagged images and redeploys the web UI.
+
+The API is served at `https://fusion-annotation.genomenexus.org` (docs at
+`/api/docs`). Its URL is baked into the web build, and its CORS allowlist
+(`FUSION_ANNOTATION_CORS_ORIGINS` in the Deployment) is locked to the Pages
+origin (`https://genome-nexus.github.io`). The deployed web UI lives at
+`https://genome-nexus.github.io/fusion-annotation/`. To build the web UI by
+hand, run `cd web && npm run build` and publish `dist/` to the `gh-pages`
+branch.
 
 The web UI is published via GitHub Pages' classic branch-based source
 (Settings → Pages → Source: "Deploy from a branch", pointed at `gh-pages`):

@@ -1,95 +1,58 @@
 name: Deploy API + Web
 
-# Manual trigger only — this hits your GCP project (API) and GitHub Pages
-# (web UI), so it shouldn't fire on every push. Mirrors
-# deploy-mcp-server.yml's manual-trigger pattern; use this to test a deploy
-# or pick up a config change between releases without cutting a new release.
+# Manual trigger only -- publishes the REST API and MCP server images to Docker
+# Hub (tagged with the commit SHA) and deploys the web UI to GitHub Pages
+# without cutting a release. Argo CD runs the images from the tag pinned in
+# knowledgesystems-k8s-deployment; use this to publish a build to pin there, or
+# to pick up a web-only change between releases.
 #
-# api/ and web/ have a one-way build-time dependency: the web SPA bakes the
-# API's URL into its JS bundle at *build* time (Vite), so deploy-web-pages
-# needs deploy-api's URL first. The Pages origin
-# (https://genome-nexus.github.io) is fixed and known in advance, so
-# deploy-api locks the API's CORS allowlist to it directly on every run.
+# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite).
+# Both that URL and the Pages origin are fixed, so the jobs are independent.
+#
+# Required secrets:
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account with push access
+#                                          to the genomenexus organization
 #
 # deploy-web-pages pushes the built SPA to the `gh-pages` branch (classic
-# branch-based Pages source configured under Settings → Pages).
+# branch-based Pages source configured under Settings -> Pages).
 on:
   workflow_dispatch: {}
 
 env:
-  GCP_PROJECT: fusion-annotation
-  GCP_REGION: us-central1
-  AR_REPO: fusion-annotation
-  PAGES_ORIGIN: https://genome-nexus.github.io
+  DOCKERHUB_ORG: genomenexus
+  API_URL: https://fusion-annotation.genomenexus.org
 
 jobs:
-  deploy-api:
+  publish-images:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      SERVICE: fusion-annotation-api
-    outputs:
-      url: ${{ steps.url.outputs.url }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fusion-annotation-api
+            dockerfile: api/Dockerfile
+          - image: fusion-annotation-mcp
+            dockerfile: server/Dockerfile
 
     steps:
       - uses: actions/checkout@v4
 
-      - id: auth
-        uses: google-github-actions/auth@v2
+      - uses: docker/login-action@v3
         with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Ensure Artifact Registry repo exists
-        run: |
-          gcloud artifacts repositories describe "${{ env.AR_REPO }}" \
-            --location="${{ env.GCP_REGION }}" --project="${{ env.GCP_PROJECT }}" \
-          || gcloud artifacts repositories create "${{ env.AR_REPO }}" \
-            --repository-format=docker --location="${{ env.GCP_REGION }}" \
-            --project="${{ env.GCP_PROJECT }}" \
-            --description="fusion-annotation container images"
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push image
         run: |
-          IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE }}:${{ github.sha }}"
-          docker build -f api/Dockerfile -t "$IMAGE" .
+          IMAGE="${{ env.DOCKERHUB_ORG }}/${{ matrix.image }}:${{ github.sha }}"
+          docker build -f "${{ matrix.dockerfile }}" -t "$IMAGE" .
           docker push "$IMAGE"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
-
-      - name: Deploy to Cloud Run
-        run: |
-          gcloud run deploy "${{ env.SERVICE }}" \
-            --image "$IMAGE" \
-            --project "${{ env.GCP_PROJECT }}" \
-            --region "${{ env.GCP_REGION }}" \
-            --allow-unauthenticated \
-            --max-instances=2 \
-            --min-instances=0 \
-            --memory=512Mi \
-            --cpu=1 \
-            --update-env-vars="^;^FUSION_ANNOTATION_CORS_ORIGINS=${{ env.PAGES_ORIGIN }}" \
-            --quiet
-
-      - name: Print service URL
-        id: url
-        run: |
-          URL=$(gcloud run services describe "${{ env.SERVICE }}" \
-            --region "${{ env.GCP_REGION }}" --project "${{ env.GCP_PROJECT }}" \
-            --format='value(status.url)')
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "Service URL: $URL"
-          echo "### API deployed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Service URL: $URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "- API docs: $URL/api/docs" >> "$GITHUB_STEP_SUMMARY"
-          echo "- CORS allowlisted origin: ${{ env.PAGES_ORIGIN }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.image }} published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-web-pages:
-    needs: deploy-api
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -119,7 +82,7 @@ jobs:
       - name: Build (VITE_API_BASE_URL baked in at build time)
         working-directory: web
         env:
-          VITE_API_BASE_URL: ${{ needs.deploy-api.outputs.url }}
+          VITE_API_BASE_URL: ${{ env.API_URL }}
           VITE_APP_VERSION: ${{ steps.pkg_version.outputs.version }}
           VITE_COMMIT_SHA: ${{ github.sha }}
         run: npm run build
@@ -135,4 +98,4 @@ jobs:
         run: |
           echo "### Web UI deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "- Page URL: https://genome-nexus.github.io/fusion-annotation/" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Built against API: ${{ needs.deploy-api.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Built against API: ${{ env.API_URL }}" >> "$GITHUB_STEP_SUMMARY"
