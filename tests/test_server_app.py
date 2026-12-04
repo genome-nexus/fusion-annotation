@@ -135,3 +135,26 @@ def test_annotate_gene_fusion_resizes_thread_pool_once(monkeypatch):
 
     assert asyncio.run(main()) == 123
 
+
+
+def test_oncogenicity_skill_registered_as_prompt_and_resource():
+    prompts = asyncio.run(app.mcp.list_prompts())
+    assert "score_fusion_oncogenicity" in [p.name for p in prompts]
+    resources = asyncio.run(app.mcp.list_resources())
+    assert "skill://fusion-oncogenicity-scoring" in [str(r.uri) for r in resources]
+
+
+def test_oncogenicity_prompt_embeds_skill_without_frontmatter():
+    result = asyncio.run(app.mcp.get_prompt(
+        "score_fusion_oncogenicity",
+        {"five_gene": "EML4", "three_gene": "ALK", "neoplasm": "lung adenocarcinoma",
+         "five_exon": "13", "three_exon": "20"}))
+    text = result.messages[0].content.text
+    assert "EML4::ALK in lung adenocarcinoma" in text
+    assert "5' exon 13, 3' exon 20" in text
+    assert "VICC GFO" in text
+    assert "name: fusion-oncogenicity-scoring" not in text
+
+
+def test_load_skill_body_missing_file_returns_none(tmp_path):
+    assert app.load_skill_body(str(tmp_path / "nope.md")) is None

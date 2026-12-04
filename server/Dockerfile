@@ -8,6 +8,8 @@ COPY src ./src
 RUN pip install --no-cache-dir ".[server]"
 
 COPY server ./server
+# Skill served as an MCP prompt/resource (single source: .claude/skills/).
+COPY .claude/skills ./.claude/skills
 
 ENV PORT=8080
 EXPOSE 8080

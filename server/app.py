@@ -1,6 +1,7 @@
 """Public MCP server for fusion-annotation.
 
-Exposes the single `annotate_gene_fusion` tool over the streamable-HTTP MCP
+Exposes the `annotate_gene_fusion` tool, plus the `fusion-oncogenicity-scoring`
+skill as an MCP prompt and resource, over the streamable-HTTP MCP
 transport, backed by ``GenomeNexusDataProvider`` by default (Genome Nexus +
 UCSC + CIViC — no Ensembl REST, no Claude Science dependency, ~1–2 s
 per annotation). Set ``FUSION_ANNOTATION_PROVIDER=rest`` to fall back to the
@@ -29,6 +30,32 @@ from fusion_annotation.core import annotate_fusion  # noqa: E402
 from fusion_annotation.provider_factory import make_provider as _make_provider  # noqa: E402
 
 log = logging.getLogger(__name__)
+
+
+SKILL_NAME = "fusion-oncogenicity-scoring"
+SKILL_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir,
+    ".claude", "skills", SKILL_NAME, "SKILL.md")
+
+
+def load_skill_body(path: str = SKILL_PATH) -> str | None:
+    """Return the skill's instructions with the YAML frontmatter stripped.
+
+    The skill lives in the repo at .claude/skills/ (single source of truth for
+    Claude Code users); the MCP server serves the same text to remote clients.
+    Returns None if the file is missing so the server still starts without it.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        log.warning("skill file not found at %s; oncogenicity prompt/resource not registered", path)
+        return None
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) == 3:
+            text = parts[2]
+    return text.strip()
 
 
 def normalize_allowed_host(entry: str) -> str:
@@ -96,6 +123,10 @@ mcp = FastMCP(
         "reading frame / junction residue / retained-or-lost protein domains, "
         "emits an HGVS.p-like junction string, and attaches curated fusion "
         "knowledge (therapies, evidence, disease context) from CIViC. "
+        "The `score_fusion_oncogenicity` prompt (also readable as the "
+        "`skill://fusion-oncogenicity-scoring` resource) gives the VICC GFO "
+        "point-based criteria for scoring a fusion's oncogenicity from this "
+        "tool's output. "
         "This is a research/informatics tool, not a diagnostic device."
     ),
     stateless_http=True,
@@ -189,6 +220,43 @@ async def annotate_gene_fusion(
                 ),
             )],
             isError=True,
+        )
+
+
+_SKILL_BODY = load_skill_body()
+
+if _SKILL_BODY is not None:
+
+    @mcp.resource(f"skill://{SKILL_NAME}", mime_type="text/markdown")
+    def fusion_oncogenicity_scoring_skill() -> str:
+        """VICC GFO point-based fusion oncogenicity scoring instructions (draft)."""
+        return _SKILL_BODY
+
+    @mcp.prompt()
+    def score_fusion_oncogenicity(
+        five_gene: str,
+        three_gene: str,
+        neoplasm: str,
+        five_exon: int | None = None,
+        three_exon: int | None = None,
+    ) -> str:
+        """Score a gene fusion's oncogenicity with the VICC GFO criteria (draft).
+
+        Args:
+            five_gene: 5' partner gene symbol, e.g. "EML4".
+            three_gene: 3' partner gene symbol, e.g. "ALK".
+            neoplasm: the tumor type the fusion was found in, e.g. "lung adenocarcinoma".
+            five_exon: last exon contributed by the 5' partner, if known.
+            three_exon: first exon contributed by the 3' partner, if known.
+        """
+        breakpoint_note = (
+            f" Breakpoints: 5' exon {five_exon}, 3' exon {three_exon}."
+            if five_exon is not None and three_exon is not None else ""
+        )
+        return (
+            f"Score the oncogenicity of {five_gene}::{three_gene} in {neoplasm}."
+            f"{breakpoint_note} Call the annotate_gene_fusion tool first, then "
+            "follow these instructions.\n\n" + _SKILL_BODY
         )
 
 
