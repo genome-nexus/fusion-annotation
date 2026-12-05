@@ -1,13 +1,14 @@
 name: Deploy API + Web
 
 # Manual trigger only -- publishes the REST API and MCP server images to Docker
-# Hub (tagged with the commit SHA and `latest`) and deploys the web UI to GitHub
-# Pages without cutting a release. The Kubernetes Deployments run `:latest` and
-# Keel rolls them when it moves (see deploy-on-release.yml), so this deploys
-# whichever ref it is run on to production.
+# Hub (tagged with the commit SHA) and, when run on `main`, also moves `latest`
+# and deploys the web UI to GitHub Pages without cutting a release. The
+# Kubernetes Deployments run `:latest` and Keel rolls them when it moves (see
+# deploy-on-release.yml). Run from any other ref, this only builds and pushes the
+# SHA-tagged images: nothing reaches production.
 #
 # The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), so
-# deploy-web-pages waits for publish-images and refuses to publish unless the API
+# deploy-web-pages waits for promote-latest and refuses to publish unless the API
 # host is serving and allows the Pages origin. The check cannot tell which
 # version is running, and Keel's poll means the API can lag the web UI by a few
 # minutes.
@@ -52,14 +53,37 @@ jobs:
         run: |
           BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
           docker build -f "${{ matrix.dockerfile }}" -t "$BASE:${{ github.sha }}" .
-          docker tag "$BASE:${{ github.sha }}" "$BASE:latest"
           docker push "$BASE:${{ github.sha }}"
-          docker push "$BASE:latest"
           echo "### ${{ matrix.image }} published" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: \`$BASE:${{ github.sha }}\` (also \`latest\`; Keel rolls the Deployment on its next poll)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  promote-latest:
+    needs: publish-images
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Shared with deploy-on-release.yml so two deploys can't interleave their pushes.
+    concurrency:
+      group: promote-latest
+      cancel-in-progress: false
+
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Move latest to this build
+        run: |
+          for image in fusion-annotation-api fusion-annotation-mcp; do
+            BASE="${{ env.DOCKERHUB_NAMESPACE }}/$image"
+            docker buildx imagetools create --tag "$BASE:latest" "$BASE:${{ github.sha }}"
+            echo "- \`$BASE:latest\` now points at \`${{ github.sha }}\`; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"
+          done
 
   deploy-web-pages:
-    needs: publish-images
+    needs: promote-latest
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,12 +97,23 @@ jobs:
       - name: Check the API is serving
         run: |
           # The bundle bakes in $API_URL, so don't publish it unless that host answers
-          # and allows the Pages origin.
-          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors -o /dev/null \
-            "$API_URL/health"
+          # and allows the Pages origin. Retries cover DNS, connection and 5xx errors.
           ORIGIN=https://genome-nexus.github.io
-          ALLOWED=$(curl -fsS -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health" \
-            | tr -d '\r' | awk -F': ' 'tolower($1)=="access-control-allow-origin" {print $2}')
+          HEADERS=""
+          for attempt in 1 2 3 4 5 6; do
+            if HEADERS=$(curl -fsS -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
+              break
+            fi
+            HEADERS=""
+            echo "Attempt $attempt failed; retrying in 10s"
+            sleep 10
+          done
+          if [ -z "$HEADERS" ]; then
+            echo "::error::$API_URL/health did not answer"
+            exit 1
+          fi
+          ALLOWED=$(printf '%s' "$HEADERS" | tr -d '\r' \
+            | awk -F': ' 'tolower($1)=="access-control-allow-origin" {print $2}')
           if [ "$ALLOWED" != "$ORIGIN" ] && [ "$ALLOWED" != "*" ]; then
             echo "::error::$API_URL does not allow origin $ORIGIN (access-control-allow-origin: '${ALLOWED}')"
             exit 1

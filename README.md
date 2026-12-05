@@ -473,14 +473,15 @@ The API and MCP server run on Kubernetes, managed by Argo CD from
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
 pushes `gaojianjiong/fusion-annotation-api` and
-`gaojianjiong/fusion-annotation-mcp` images tagged with the release tag, the
-commit SHA and `latest`, and deploys the web UI to GitHub Pages. The
-Deployments run `:latest` and [Keel](https://keel.sh) rolls them when it moves,
-so a release reaches production within a few minutes with no further step. For
-an ad-hoc deploy between releases, trigger
-[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually; it
-pushes SHA-tagged and `latest` images from the ref it is run on and redeploys
-the web UI.
+`gaojianjiong/fusion-annotation-mcp` images tagged with the release tag and the
+commit SHA. Once both have built, and only if it is the newest release, it
+moves `latest` to them and deploys the web UI to GitHub Pages. The Deployments
+run `:latest` and [Keel](https://keel.sh) rolls them when it moves, so a release
+reaches production within a few minutes with no further step. For an ad-hoc
+deploy between releases, trigger
+[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually. Run on
+`main` it does the same as a release; run on any other ref it only pushes
+SHA-tagged images, and nothing reaches production.
 
 The API is served at `https://fusion-annotation.genomenexus.org` (docs at
 `/api/docs`). Its URL is baked into the web build, and its CORS allowlist
