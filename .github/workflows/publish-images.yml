@@ -15,7 +15,7 @@ on:
 
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
-  IMAGE: fusion-annotation-api
+  IMAGE: fusion-annotation
 
 jobs:
   publish-images:

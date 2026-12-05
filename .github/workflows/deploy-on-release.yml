@@ -7,7 +7,7 @@ name: Deploy on release
 # knowledgesystems-k8s-deployment
 # (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) runs
 # `:latest`, and Keel in the cluster polls Docker Hub and rolls it when its
-# digest changes. (The repository keeps its original name, fusion-annotation-api.)
+# digest changes.
 #
 # `latest` is what production runs, so promote-latest moves it only after the
 # image has built, and only when this is the newest release: publishing an older
@@ -29,7 +29,7 @@ on:
 
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
-  IMAGE: fusion-annotation-api
+  IMAGE: fusion-annotation
 
 jobs:
   publish-images:

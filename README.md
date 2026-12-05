@@ -482,7 +482,7 @@ managed by Argo CD from
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
 builds [`api/Dockerfile`](api/Dockerfile) and pushes
-`gaojianjiong/fusion-annotation-api` tagged with the release tag and the commit
+`gaojianjiong/fusion-annotation` tagged with the release tag and the commit
 SHA. If it is the newest release, it then moves `latest` to it. The Deployment
 runs `:latest` and [Keel](https://keel.sh) rolls it when it moves, so a release
 reaches production within a few minutes with no further step. To redeploy the
