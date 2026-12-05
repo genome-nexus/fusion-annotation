@@ -404,13 +404,14 @@ components sit on top of the same core engine:
   same convention). Unauthenticated by design, protected instead by per-IP
   rate limiting (`FUSION_ANNOTATION_RATE_LIMIT`, default `30/minute`) and a
   configurable CORS allowlist (`FUSION_ANNOTATION_CORS_ORIGINS`, default `*`).
+  When `web/dist` exists it also serves the web UI at `/`.
 - **`web/`** — a React + TypeScript SPA (Vite) that calls `api/` for a
   single-fusion lookup tab, a separate batch annotation tab, an HGVS.p-like
   result summary, a domain-retention table, and an interactive SVG domain
   diagram (the in-browser version of the figure at the top of this README).
   The current single-fusion lookup is always reflected in the URL query
-  string, so the address bar doubles as the permalink. Deployed as a static
-  site on **GitHub Pages** — no server, no container, $0 hosting cost.
+  string, so the address bar doubles as the permalink. Built into the API
+  container image and served by `api/` at `/`, so it needs no hosting of its own.
 
 The server-side curation endpoint accepts the same batch fusion rows as
 annotation, but it does not require every row to have exon or genomic
@@ -477,35 +478,22 @@ The API and MCP server run on Kubernetes, managed by Argo CD from
 [knowledgesystems-k8s-deployment](https://github.com/knowledgesystems/knowledgesystems-k8s-deployment).
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
-pushes `gaojianjiong/fusion-annotation-api` and
+pushes `gaojianjiong/fusion-annotation-api` (REST API plus the web UI) and
 `gaojianjiong/fusion-annotation-mcp` images tagged with the release tag and the
 commit SHA. Once both have built, and only if it is the newest release, it
-moves `latest` to them and deploys the web UI to GitHub Pages. The Deployments
-run `:latest` and [Keel](https://keel.sh) rolls them when it moves, so a release
-reaches production within a few minutes with no further step. To redeploy
-the newest release (for example after a failed run), trigger
-[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually. It
-always pushes SHA-tagged images, but moves `latest` and publishes the web UI
-only when run at the newest release's commit; any other commit stays out of
-production, so ship changes by publishing a release.
+moves `latest` to them. The Deployments run `:latest` and
+[Keel](https://keel.sh) rolls them when it moves, so a release reaches
+production within a few minutes with no further step. To redeploy the newest
+release (for example after a failed run), re-run its workflow from the Actions
+tab. [`publish-images.yml`](.github/workflows/publish-images.yml) can be
+triggered manually to build SHA-tagged images of any commit for testing; it
+never moves `latest`, so ship changes by publishing a release.
 
-The API is served at `https://fusion-annotation.genomenexus.org` (docs at
-`/api/docs`). Its URL is baked into the web build, and its CORS allowlist
-(`FUSION_ANNOTATION_CORS_ORIGINS` in the Deployment) is locked to the Pages
-origin (`https://genome-nexus.github.io`). The deployed web UI lives at
-`https://genome-nexus.github.io/fusion-annotation/`. To build the web UI by
-hand, run `cd web && npm run build` and publish `dist/` to the `gh-pages`
-branch.
-
-The web UI is published via GitHub Pages' classic branch-based source
-(Settings → Pages → Source: "Deploy from a branch", pointed at `gh-pages`):
-the deploy job builds the SPA from whichever commit was released and pushes
-the built output straight into the `gh-pages` branch. This means the live
-site always reflects exactly what was last released — `main` can keep
-moving ahead with unreleased work without affecting production — and,
-unlike the GitHub-Actions-artifact Pages method, it isn't gated by a GitHub
-Environment deployment-branch policy (which only matches branches, not the
-tag ref that `release` events run on).
+The web UI and the API share one origin, `https://fusion-annotation.genomenexus.org`
+(UI at `/`, API docs at `/api/docs`), so the UI makes same-origin calls and
+needs no CORS setup. The image builds the UI in a Node stage and `api/app.py`
+mounts the result last, so `/api/*` and `/health` always win. The Docker build
+bakes the package version and commit SHA into the UI's footer.
 
 ### Tests
 

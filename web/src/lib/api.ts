@@ -7,9 +7,10 @@ import type {
   GeneCurationStatus,
 } from "./types";
 
-// Base URL of the deployed REST API (api/app.py). In dev, Vite's proxy
-// (vite.config.ts) forwards /api to a locally-running API, so this can stay
-// empty; in production, set VITE_API_BASE_URL to the deployed Cloud Run URL.
+// Base URL of the REST API (api/app.py). Empty means same origin: the API
+// container serves this UI, and in dev Vite's proxy (vite.config.ts) forwards
+// /api to a locally-running API. Set VITE_API_BASE_URL only to point a build
+// at a different host (which must then allow this origin via CORS).
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 
 /** Strip empty-string/undefined fields so the query string (and thus the

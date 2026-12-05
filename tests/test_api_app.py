@@ -371,3 +371,39 @@ def test_rate_limit_returns_429(static_provider, monkeypatch):
     assert limited_client.get("/api/annotate", params=params).status_code == 200
     r = limited_client.get("/api/annotate", params=params)
     assert r.status_code == 429
+
+
+def _load_app_with_web_dist(monkeypatch, name, dist):
+    monkeypatch.setenv("FUSION_ANNOTATION_WEB_DIST", str(dist))
+    spec = importlib.util.spec_from_file_location(name, _API_APP_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_web_ui_served_at_root_without_shadowing_api(static_provider, monkeypatch, tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html>fusion ui</html>")
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)")
+    web_app = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_web", tmp_path)
+    monkeypatch.setattr(web_app, "make_provider", lambda species, assembly: static_provider)
+    c = TestClient(web_app.app)
+
+    assert "fusion ui" in c.get("/").text
+    # Permalinks are query strings on "/", which must still serve the page.
+    assert "fusion ui" in c.get("/", params={"five_gene": "EML4"}).text
+    assert c.get("/assets/app.js").text == "console.log(1)"
+    assert c.get("/missing.js").status_code == 404
+    # API routes registered before the mount keep winning.
+    assert c.get("/health").text == "ok"
+    assert c.get("/api/docs").status_code == 200
+    params = {"five_gene": "EML4", "three_gene": "ALK", "five_exon": 13, "three_exon": 20}
+    assert c.get("/api/annotate", params=params).status_code == 200
+
+
+def test_web_ui_not_mounted_without_a_build(monkeypatch, tmp_path):
+    web_app = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_noweb", tmp_path)
+    c = TestClient(web_app.app)
+    assert c.get("/").status_code == 404
+    assert c.get("/health").status_code == 200

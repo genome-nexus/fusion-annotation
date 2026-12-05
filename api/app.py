@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
+from pathlib import Path
 import sys
 import threading
 from typing import Optional
@@ -27,6 +28,7 @@ from typing import Optional
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -48,9 +50,9 @@ from fusion_annotation.provider_factory import make_provider  # noqa: E402
 # abuse without requiring API keys/accounts. Override in production via env var.
 RATE_LIMIT = os.environ.get("FUSION_ANNOTATION_RATE_LIMIT", "30/minute")
 
-# Comma-separated list of allowed CORS origins for the web/ SPA. Defaults to
-# "*" (open) since this is a public, unauthenticated demo API; lock this down
-# to the deployed SPA's origin in production via env var.
+# Comma-separated list of allowed CORS origins. The bundled web UI is served from
+# this same origin and needs none; this is for other browser callers. Defaults to
+# "*" (open) since this is a public, unauthenticated API.
 _cors_origins_env = os.environ.get("FUSION_ANNOTATION_CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = [o.strip() for o in _cors_origins_env.split(",") if o.strip()] or ["*"]
 
@@ -328,6 +330,32 @@ def gene_curation(request: Request, params: BatchAnnotateRequest) -> dict:  # no
         )
     except GeneCurationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# Built web UI (web/dist). The container image copies it to the same relative
+# path; override the location with FUSION_ANNOTATION_WEB_DIST.
+WEB_DIST = Path(
+    os.environ.get(
+        "FUSION_ANNOTATION_WEB_DIST",
+        Path(__file__).resolve().parent.parent / "web" / "dist",
+    )
+)
+
+
+def mount_web(target: FastAPI, dist: Path) -> bool:
+    """Serve the built web UI from ``dist`` at ``/`` when it exists.
+
+    Mounted after every API route, so ``/api/*`` and ``/health`` match first.
+    Returns False (and mounts nothing) when there is no build, as in local
+    development and in the API tests.
+    """
+    if not (dist / "index.html").is_file():
+        return False
+    target.mount("/", StaticFiles(directory=dist, html=True), name="web")
+    return True
+
+
+mount_web(app, WEB_DIST)
 
 
 if __name__ == "__main__":

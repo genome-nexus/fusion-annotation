@@ -50,4 +50,4 @@ python docs/generate_domain_map.py
 - Domain rendering has cross-surface parity requirements. The Python renderer used by docs/server and the TypeScript logic in `web/src/lib/domainDiagram.ts` use the same stable color mapping and domain de-duplication rules; keep them in sync.
 - The default production path is Genome Nexus/UCSC/CIViC for human input. Non-human species and `FUSION_ANNOTATION_PROVIDER=rest` intentionally route through `RestDataProvider` instead.
 - The public API and MCP server are intentionally stateless. Preserve permalink behavior, environment-driven provider selection, rate limiting / CORS / allowed-hosts controls, and fixture-backed offline tests.
-- The web build expects `VITE_API_BASE_URL` at build time, and production assets are served from the GitHub Pages project-site base path `/fusion-annotation/`.
+- The web UI is built into the API image (`api/Dockerfile`) and served by `api/app.py` from the site root, so its API calls are same-origin; `VITE_API_BASE_URL` is only for pointing a build at another host.

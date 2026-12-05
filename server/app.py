@@ -342,7 +342,7 @@ def _build_web_link(five_gene: str, three_gene: str,
     
     query_string = urlencode(params)
     base_url = os.environ.get("FUSION_ANNOTATION_WEB_URL", 
-                              "https://genome-nexus.github.io/fusion-annotation/")
+                              "https://fusion-annotation.genomenexus.org/")
     return f"{base_url}?{query_string}"
 
 

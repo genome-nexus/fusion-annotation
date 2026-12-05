@@ -1,0 +1,54 @@
+name: Publish images
+
+# Manual trigger only -- builds the REST API (with the web UI) and MCP server
+# images from the selected commit and pushes them to Docker Hub tagged with the
+# commit SHA, e.g. to test a branch with `docker run`. It never moves `latest`,
+# so nothing reaches production; ship changes by publishing a release
+# (deploy-on-release.yml).
+#
+# Required secrets:
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account (and an access token
+#                                          with Read & Write) that can push to the
+#                                          DOCKERHUB_NAMESPACE below
+on:
+  workflow_dispatch: {}
+
+env:
+  DOCKERHUB_NAMESPACE: gaojianjiong
+
+jobs:
+  publish-images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fusion-annotation-api
+            dockerfile: api/Dockerfile
+            web_build_args: true
+          - image: fusion-annotation-mcp
+            dockerfile: server/Dockerfile
+            web_build_args: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image
+        run: |
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
+          ARGS=()
+          if [ "${{ matrix.web_build_args }}" = "true" ]; then
+            VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+            ARGS=(--build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}")
+          fi
+          docker build -f "${{ matrix.dockerfile }}" "${ARGS[@]}" -t "$BASE:${{ github.sha }}" .
+          docker push "$BASE:${{ github.sha }}"
+          echo "### ${{ matrix.image }} published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"

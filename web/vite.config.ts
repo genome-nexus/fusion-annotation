@@ -2,13 +2,10 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // https://vite.dev/config/
-export default defineConfig(({ command }) => ({
+export default defineConfig({
   plugins: [react()],
-  // GitHub Pages serves this as a project site at
-  // https://genome-nexus.github.io/fusion-annotation/ (a subpath, not root),
-  // so production asset URLs must be prefixed accordingly. The dev server
-  // still runs at "/" so local `npm run dev` is unaffected.
-  base: command === 'build' ? '/fusion-annotation/' : '/',
+  // The API container serves the build from the site root.
+  base: '/',
   server: {
     // In dev, forward /api and /health to a locally-running api/app.py
     // (uvicorn api/app.py, default port 8080) so VITE_API_BASE_URL can stay
@@ -21,4 +18,4 @@ export default defineConfig(({ command }) => ({
       '/health': process.env.DEV_API_PROXY_TARGET ?? 'http://localhost:8080',
     },
   },
-}))
+})

@@ -1,46 +1,33 @@
 name: Deploy on release
 
 # Fires whenever a GitHub Release is published (not just drafted).
-# Publishes the REST API and MCP server container images to Docker Hub, tagged
-# with the release tag and the commit SHA, and deploys the web UI to GitHub
-# Pages. The Deployments in knowledgesystems-k8s-deployment
+# Publishes the REST API image (which also serves the web UI) and the MCP server
+# image to Docker Hub, tagged with the release tag and the commit SHA. The
+# Deployments in knowledgesystems-k8s-deployment
 # (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) run
 # `:latest`, and Keel in the cluster polls Docker Hub and rolls them when its
 # digest changes.
 #
 # `latest` is what production runs, so promote-latest moves it only after every
 # image has built, and only when this is the newest release: publishing an older
-# tag or a hotfix leaves `latest` (and the web UI) alone. "Newest" is GitHub's
-# latest release: it excludes prereleases and drafts and is ordered by the
-# commit date of the tag, so a release cut from an older commit never counts.
-# Keel then rolls the release out within a few minutes with no further step.
+# tag or a hotfix leaves `latest` alone. "Newest" is GitHub's latest release: it
+# excludes prereleases and drafts and is ordered by the commit date of the tag,
+# so a release cut from an older commit never counts. Keel then rolls the release
+# out within a few minutes with no further step.
 #
-# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), so
-# deploy-web-pages waits for promote-latest and refuses to publish unless the API
-# host is serving and allows the Pages origin. The check cannot tell which
-# version is running, and Keel's poll means the API can lag the web UI by a few
-# minutes after a release.
+# The web UI is built inside api/Dockerfile and served by the API on the same
+# origin, so it needs no separate deploy and always matches the API version.
 #
 # Required secrets:
 #   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account (and an access token
 #                                          with Read & Write) that can push to the
 #                                          DOCKERHUB_NAMESPACE below
-#
-# deploy-web-pages builds the SPA from the released commit and pushes the
-# built output to the `gh-pages` branch (classic branch-based Pages source --
-# Settings -> Pages -> Build and deployment -> Source: "Deploy from a branch").
-# This means the live site always reflects exactly what was last released,
-# and -- unlike the GitHub-Actions-artifact Pages method -- it doesn't go
-# through a GitHub "environment" deployment gate, so there's no branch-vs-tag
-# policy mismatch to worry about (release events run on a tag ref, which a
-# branch-only environment policy cannot match).
 on:
   release:
     types: [published]
 
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
-  API_URL: https://fusion-annotation.genomenexus.org
 
 jobs:
   publish-images:
@@ -53,8 +40,10 @@ jobs:
         include:
           - image: fusion-annotation-api
             dockerfile: api/Dockerfile
+            web_build_args: true
           - image: fusion-annotation-mcp
             dockerfile: server/Dockerfile
+            web_build_args: false
 
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +60,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
-          docker build -f "${{ matrix.dockerfile }}" -t "$BASE:${{ github.sha }}" .
+          ARGS=()
+          if [ "${{ matrix.web_build_args }}" = "true" ]; then
+            # Shown in the web UI's footer.
+            VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+            ARGS=(--build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}")
+          fi
+          docker build -f "${{ matrix.dockerfile }}" "${ARGS[@]}" -t "$BASE:${{ github.sha }}" .
           docker tag "$BASE:${{ github.sha }}" "$BASE:$TAG"
           docker push "$BASE:${{ github.sha }}"
           docker push "$BASE:$TAG"
@@ -83,14 +78,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Shared with deploy-api-web.yml so two deploys can't interleave their pushes.
+    # Serializes promotions so two releases can't interleave their pushes.
     # GitHub keeps one running and one pending run per group, so a third queued run
     # replaces the pending one: re-run a dropped release from the Actions tab.
     concurrency:
       group: promote-latest
       cancel-in-progress: false
-    outputs:
-      promoted: ${{ steps.newest.outputs.promoted }}
 
     steps:
       - name: Check this is the newest release
@@ -111,7 +104,7 @@ jobs:
             echo "promoted=true" >> "$GITHUB_OUTPUT"
           else
             echo "promoted=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::$TAG is not the newest release (newest: '$NEWEST'); leaving latest and the web UI alone"
+            echo "::notice::$TAG is not the newest release (newest: '$NEWEST'); leaving latest alone"
             echo "### $TAG is not the newest release; latest not moved" >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -129,112 +122,3 @@ jobs:
             docker buildx imagetools create --tag "$BASE:latest" "$BASE:${{ github.sha }}"
             echo "- \`$BASE:latest\` now points at \`${{ github.sha }}\`; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"
           done
-
-  deploy-web-pages:
-    needs: promote-latest
-    if: needs.promote-latest.outputs.promoted == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: gh-pages
-      cancel-in-progress: false
-
-    steps:
-      - name: Check this is still the newest release
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          retry() { for _ in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
-          # A newer release may have been published while this run waited for the
-          # gh-pages group; it then owns the site. An API failure fails the job.
-          NEWEST=$(retry gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name) || NEWEST=""
-          if [ -z "$NEWEST" ]; then
-            echo "::error::Could not read the newest release from the GitHub API"
-            exit 1
-          fi
-          if [ "$NEWEST" = "$TAG" ]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "current=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::$TAG was superseded by $NEWEST; the web UI was not published"
-            echo "### $TAG superseded by $NEWEST; web UI not published" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.current.outputs.current == 'true'
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Check the API is serving
-        if: steps.current.outputs.current == 'true'
-        run: |
-          # The bundle bakes in $API_URL, so don't publish it unless that host answers
-          # and allows the Pages origin. Retries cover DNS, connection and 5xx errors.
-          ORIGIN=https://genome-nexus.github.io
-          HEADERS=""
-          for attempt in 1 2 3 4 5 6; do
-            if HEADERS=$(curl -fsS --connect-timeout 5 --max-time 15 -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
-              break
-            fi
-            HEADERS=""
-            echo "Attempt $attempt failed; retrying in 10s"
-            sleep 10
-          done
-          if [ -z "$HEADERS" ]; then
-            echo "::error::$API_URL/health did not answer"
-            exit 1
-          fi
-          ALLOWED=$(printf '%s' "$HEADERS" | tr -d '\r' \
-            | awk -F': ' 'tolower($1)=="access-control-allow-origin" {print $2}')
-          if [ "$ALLOWED" != "$ORIGIN" ] && [ "$ALLOWED" != "*" ]; then
-            echo "::error::$API_URL does not allow origin $ORIGIN (access-control-allow-origin: '${ALLOWED}')"
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v4
-        if: steps.current.outputs.current == 'true'
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install dependencies
-        if: steps.current.outputs.current == 'true'
-        working-directory: web
-        run: npm ci
-
-      - name: Read package version
-        if: steps.current.outputs.current == 'true'
-        id: pkg_version
-        run: |
-          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build (VITE_API_BASE_URL baked in at build time)
-        if: steps.current.outputs.current == 'true'
-        working-directory: web
-        env:
-          VITE_API_BASE_URL: ${{ env.API_URL }}
-          VITE_APP_VERSION: ${{ steps.pkg_version.outputs.version }}
-          VITE_COMMIT_SHA: ${{ github.sha }}
-        run: npm run build
-
-      - name: Publish to gh-pages branch
-        if: steps.current.outputs.current == 'true'
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: web/dist
-          publish_branch: gh-pages
-
-      - name: Summary
-        if: steps.current.outputs.current == 'true'
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          echo "### Released $TAG -- Web UI deployed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Page URL: https://genome-nexus.github.io/fusion-annotation/" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Built against API: ${{ env.API_URL }}" >> "$GITHUB_STEP_SUMMARY"
