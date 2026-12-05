@@ -1,11 +1,12 @@
 name: Deploy API + Web
 
-# Manual trigger only -- publishes the REST API and MCP server images to Docker
-# Hub (tagged with the commit SHA) and, when run on `main`, also moves `latest`
-# and deploys the web UI to GitHub Pages without cutting a release. The
-# Kubernetes Deployments run `:latest` and Keel rolls them when it moves (see
-# deploy-on-release.yml). Run from any other ref, this only builds and pushes the
-# SHA-tagged images: nothing reaches production.
+# Manual trigger only -- builds and pushes the REST API and MCP server images to
+# Docker Hub, tagged with the commit SHA. The Kubernetes Deployments run `:latest`
+# and Keel rolls them when it moves (see deploy-on-release.yml), so production
+# only ever runs released code: promote-latest moves `latest` and deploy-web-pages
+# publishes the web UI only when the commit this runs on is the newest release's
+# commit, which makes this a way to redeploy that release. Run on any other
+# commit, it only pushes the SHA-tagged images and nothing reaches production.
 #
 # The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), so
 # deploy-web-pages waits for promote-latest and refuses to publish unless the API
@@ -59,22 +60,52 @@ jobs:
 
   promote-latest:
     needs: publish-images
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     # Shared with deploy-on-release.yml so two deploys can't interleave their pushes.
+    # GitHub keeps one running and one pending run per group, so a third queued run
+    # replaces the pending one: re-run a dropped run from the Actions tab.
     concurrency:
       group: promote-latest
       cancel-in-progress: false
+    outputs:
+      promoted: ${{ steps.newest.outputs.promoted }}
 
     steps:
-      - uses: docker/login-action@v3
+      - name: Check this commit is the newest release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          retry() { for _ in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
+          # An API failure must fail the job: only a successful lookup that names a
+          # different commit is a deliberate skip.
+          NEWEST=$(retry gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name) || NEWEST=""
+          NEWEST_SHA=""
+          if [ -n "$NEWEST" ]; then
+            NEWEST_SHA=$(retry gh api "repos/${{ github.repository }}/commits/$NEWEST" --jq .sha) || NEWEST_SHA=""
+          fi
+          if [ -z "$NEWEST_SHA" ]; then
+            echo "::error::Could not read the newest release from the GitHub API"
+            exit 1
+          fi
+          if [ "$NEWEST_SHA" = "${{ github.sha }}" ]; then
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${{ github.sha }} is not the newest release ($NEWEST at $NEWEST_SHA); only SHA-tagged images were pushed"
+            echo "### Not the newest release ($NEWEST); latest and the web UI not touched" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.newest.outputs.promoted == 'true'
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Move latest to this build
+      - if: steps.newest.outputs.promoted == 'true'
+        name: Move latest to the newest release
         run: |
           for image in fusion-annotation-api fusion-annotation-mcp; do
             BASE="${{ env.DOCKERHUB_NAMESPACE }}/$image"
@@ -84,6 +115,7 @@ jobs:
 
   deploy-web-pages:
     needs: promote-latest
+    if: needs.promote-latest.outputs.promoted == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,7 +133,7 @@ jobs:
           ORIGIN=https://genome-nexus.github.io
           HEADERS=""
           for attempt in 1 2 3 4 5 6; do
-            if HEADERS=$(curl -fsS -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
+            if HEADERS=$(curl -fsS --connect-timeout 5 --max-time 15 -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
               break
             fi
             HEADERS=""

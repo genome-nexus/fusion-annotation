@@ -82,6 +82,8 @@ jobs:
     permissions:
       contents: read
     # Shared with deploy-api-web.yml so two deploys can't interleave their pushes.
+    # GitHub keeps one running and one pending run per group, so a third queued run
+    # replaces the pending one: re-run a dropped release from the Actions tab.
     concurrency:
       group: promote-latest
       cancel-in-progress: false
@@ -95,7 +97,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          NEWEST=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name || true)
+          retry() { for _ in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
+          # An API failure must fail the job: only a successful lookup that names a
+          # different tag is a deliberate skip.
+          NEWEST=$(retry gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name) || NEWEST=""
+          if [ -z "$NEWEST" ]; then
+            echo "::error::Could not read the newest release from the GitHub API"
+            exit 1
+          fi
           if [ "$NEWEST" = "$TAG" ]; then
             echo "promoted=true" >> "$GITHUB_OUTPUT"
           else
@@ -141,7 +150,7 @@ jobs:
           ORIGIN=https://genome-nexus.github.io
           HEADERS=""
           for attempt in 1 2 3 4 5 6; do
-            if HEADERS=$(curl -fsS -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
+            if HEADERS=$(curl -fsS --connect-timeout 5 --max-time 15 -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health"); then
               break
             fi
             HEADERS=""

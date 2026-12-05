@@ -203,6 +203,11 @@ The server runs on Kubernetes (Argo CD, `knowledgesystems-k8s-deployment`).
 - MCP endpoint: `https://fusion-annotation-mcp.genomenexus.org/mcp`
 - Health check: `https://fusion-annotation-mcp.genomenexus.org/health`
 
+The server only accepts requests whose `Host` matches
+`FUSION_ANNOTATION_ALLOWED_HOSTS` (a bare hostname, set to the public name in
+its Kubernetes Deployment); any other host gets a `421`, while `/health` still
+answers.
+
 **Backend.** The server defaults to `GenomeNexusDataProvider` (Genome Nexus + UCSC +
 CIViC), which reduces per-call latency from ~50–95 s to ~1–2 s. To use the legacy
 Ensembl-backed provider, set `FUSION_ANNOTATION_PROVIDER=rest` in the
