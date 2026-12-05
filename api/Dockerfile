@@ -20,6 +20,10 @@ COPY src ./src
 RUN pip install --no-cache-dir ".[api]"
 
 COPY api ./api
+# api/app.py imports the MCP server, which serves this skill as a prompt/resource
+# (single source: .claude/skills/).
+COPY server ./server
+COPY .claude/skills ./.claude/skills
 COPY --from=web /web/dist ./web/dist
 
 ENV PORT=8080

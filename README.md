@@ -198,15 +198,17 @@ docstring for a FastMCP example.
 
 ### Using the deployed MCP server
 
-The server runs on Kubernetes (Argo CD, `knowledgesystems-k8s-deployment`).
+The server runs on Kubernetes (Argo CD, `knowledgesystems-k8s-deployment`) in
+the same container as the REST API and web UI: `api/app.py` serves it at `/mcp`.
 
-- MCP endpoint: `https://fusion-annotation-mcp.genomenexus.org/mcp`
-- Health check: `https://fusion-annotation-mcp.genomenexus.org/health`
+- MCP endpoint: `https://fusion-annotation.genomenexus.org/mcp`
+- Health check: `https://fusion-annotation.genomenexus.org/health`
 
-The server only accepts requests whose `Host` matches
+`/mcp` only accepts requests whose `Host` matches
 `FUSION_ANNOTATION_ALLOWED_HOSTS` (a bare hostname, set to the public name in
-its Kubernetes Deployment); any other host gets a `421`, while `/health` still
-answers.
+the Kubernetes Deployment); any other host gets a `421`, while the web UI, the
+REST API and `/health` are unaffected. `python server/app.py` still runs the MCP
+server on its own for local use (`pip install -e ".[server]"`).
 
 **Backend.** The server defaults to `GenomeNexusDataProvider` (Genome Nexus + UCSC +
 CIViC), which reduces per-call latency from ~50–95 s to ~1–2 s. To use the legacy
@@ -222,7 +224,7 @@ server's container environment.
 To use it from Claude.ai or Claude Desktop as a remote connector:
 
 1. Open **Settings → Connectors**.
-2. Add a **custom connector** with URL `https://<your-cloud-run-url>/mcp`.
+2. Add a **custom connector** with URL `https://fusion-annotation.genomenexus.org/mcp`.
 3. Connect, then call the `annotate_gene_fusion` tool.
 
 The server also serves the [`fusion-oncogenicity-scoring`](.claude/skills/fusion-oncogenicity-scoring/SKILL.md)
@@ -473,26 +475,28 @@ python api/app.py                 # serves on :8080 by default
 cd web && npm install && npm run dev   # proxies /api to localhost:8080
 ```
 
-The API and MCP server run on Kubernetes, managed by Argo CD from
+The REST API, the web UI and the MCP server run as one container on Kubernetes,
+managed by Argo CD from
 `argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation` in
 [knowledgesystems-k8s-deployment](https://github.com/knowledgesystems/knowledgesystems-k8s-deployment).
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
-pushes `gaojianjiong/fusion-annotation-api` (REST API plus the web UI) and
-`gaojianjiong/fusion-annotation-mcp` images tagged with the release tag and the
-commit SHA. Once both have built, and only if it is the newest release, it
-moves `latest` to them. The Deployments run `:latest` and
-[Keel](https://keel.sh) rolls them when it moves, so a release reaches
-production within a few minutes with no further step. To redeploy the newest
-release (for example after a failed run), re-run its workflow from the Actions
-tab. [`publish-images.yml`](.github/workflows/publish-images.yml) can be
-triggered manually to build SHA-tagged images of any commit for testing; it
+builds [`api/Dockerfile`](api/Dockerfile) and pushes
+`gaojianjiong/fusion-annotation-api` tagged with the release tag and the commit
+SHA. If it is the newest release, it then moves `latest` to it. The Deployment
+runs `:latest` and [Keel](https://keel.sh) rolls it when it moves, so a release
+reaches production within a few minutes with no further step. To redeploy the
+newest release (for example after a failed run), re-run its workflow from the
+Actions tab. [`publish-images.yml`](.github/workflows/publish-images.yml) can be
+triggered manually to build a SHA-tagged image of any commit for testing; it
 never moves `latest`, so ship changes by publishing a release.
 
-The web UI and the API share one origin, `https://fusion-annotation.genomenexus.org`
-(UI at `/`, API docs at `/api/docs`), so the UI makes same-origin calls and
-needs no CORS setup. The image builds the UI in a Node stage and `api/app.py`
-mounts the result last, so `/api/*` and `/health` always win. The Docker build
+All three share one origin, `https://fusion-annotation.genomenexus.org` (UI at
+`/`, API docs at `/api/docs`, MCP at `/mcp`), so the UI makes same-origin calls
+and needs no CORS setup. The image builds the UI in a Node stage, and
+`api/app.py` mounts the MCP routes and then the UI, last, so `/api/*`, `/mcp`
+and `/health` always win. The MCP session manager is started from the app's
+lifespan; without it every `/mcp` request fails with a 500. The Docker build
 bakes the package version and commit SHA into the UI's footer.
 
 ### Tests

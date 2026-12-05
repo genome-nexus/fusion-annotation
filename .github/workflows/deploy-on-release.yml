@@ -1,22 +1,23 @@
 name: Deploy on release
 
 # Fires whenever a GitHub Release is published (not just drafted).
-# Publishes the REST API image (which also serves the web UI) and the MCP server
-# image to Docker Hub, tagged with the release tag and the commit SHA. The
-# Deployments in knowledgesystems-k8s-deployment
-# (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) run
-# `:latest`, and Keel in the cluster polls Docker Hub and rolls them when its
-# digest changes.
+# Publishes the one fusion-annotation image to Docker Hub, tagged with the release
+# tag and the commit SHA. It serves the REST API, the web UI and the MCP server
+# (see api/Dockerfile and api/app.py). The Deployment in
+# knowledgesystems-k8s-deployment
+# (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) runs
+# `:latest`, and Keel in the cluster polls Docker Hub and rolls it when its
+# digest changes. (The repository keeps its original name, fusion-annotation-api.)
 #
-# `latest` is what production runs, so promote-latest moves it only after every
+# `latest` is what production runs, so promote-latest moves it only after the
 # image has built, and only when this is the newest release: publishing an older
 # tag or a hotfix leaves `latest` alone. "Newest" is GitHub's latest release: it
 # excludes prereleases and drafts and is ordered by the commit date of the tag,
 # so a release cut from an older commit never counts. Keel then rolls the release
 # out within a few minutes with no further step.
 #
-# The web UI is built inside api/Dockerfile and served by the API on the same
-# origin, so it needs no separate deploy and always matches the API version.
+# The web UI and MCP server ride in the same image, so they need no separate deploy
+# and always match the API version.
 #
 # Required secrets:
 #   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account (and an access token
@@ -28,23 +29,13 @@ on:
 
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
+  IMAGE: fusion-annotation-api
 
 jobs:
   publish-images:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: fusion-annotation-api
-            dockerfile: api/Dockerfile
-            web_build_args: true
-          - image: fusion-annotation-mcp
-            dockerfile: server/Dockerfile
-            web_build_args: false
-
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,18 +50,16 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
-          ARGS=()
-          if [ "${{ matrix.web_build_args }}" = "true" ]; then
-            # Shown in the web UI's footer.
-            VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-            ARGS=(--build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}")
-          fi
-          docker build -f "${{ matrix.dockerfile }}" "${ARGS[@]}" -t "$BASE:${{ github.sha }}" .
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
+          # The version and commit are shown in the web UI's footer.
+          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          docker build -f api/Dockerfile \
+            --build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}" \
+            -t "$BASE:${{ github.sha }}" .
           docker tag "$BASE:${{ github.sha }}" "$BASE:$TAG"
           docker push "$BASE:${{ github.sha }}"
           docker push "$BASE:$TAG"
-          echo "### Released $TAG -- ${{ matrix.image }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Released $TAG -- ${{ env.IMAGE }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Image: \`$BASE:$TAG\` (\`${{ github.sha }}\`)" >> "$GITHUB_STEP_SUMMARY"
 
   promote-latest:
@@ -117,8 +106,6 @@ jobs:
       - if: steps.newest.outputs.promoted == 'true'
         name: Move latest to this release
         run: |
-          for image in fusion-annotation-api fusion-annotation-mcp; do
-            BASE="${{ env.DOCKERHUB_NAMESPACE }}/$image"
-            docker buildx imagetools create --tag "$BASE:latest" "$BASE:${{ github.sha }}"
-            echo "- \`$BASE:latest\` now points at \`${{ github.sha }}\`; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"
-          done
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
+          docker buildx imagetools create --tag "$BASE:latest" "$BASE:${{ github.sha }}"
+          echo "- \`$BASE:latest\` now points at \`${{ github.sha }}\`; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"

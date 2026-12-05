@@ -1,8 +1,8 @@
 name: Publish images
 
-# Manual trigger only -- builds the REST API (with the web UI) and MCP server
-# images from the selected commit and pushes them to Docker Hub tagged with the
-# commit SHA, e.g. to test a branch with `docker run`. It never moves `latest`,
+# Manual trigger only -- builds the image (REST API, web UI and MCP server) from
+# the selected commit and pushes it to Docker Hub tagged with the commit SHA,
+# e.g. to test a branch with `docker run`. It never moves `latest`,
 # so nothing reaches production; ship changes by publishing a release
 # (deploy-on-release.yml).
 #
@@ -15,23 +15,13 @@ on:
 
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
+  IMAGE: fusion-annotation-api
 
 jobs:
   publish-images:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: fusion-annotation-api
-            dockerfile: api/Dockerfile
-            web_build_args: true
-          - image: fusion-annotation-mcp
-            dockerfile: server/Dockerfile
-            web_build_args: false
-
     steps:
       - uses: actions/checkout@v4
 
@@ -42,13 +32,11 @@ jobs:
 
       - name: Build and push image
         run: |
-          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
-          ARGS=()
-          if [ "${{ matrix.web_build_args }}" = "true" ]; then
-            VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-            ARGS=(--build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}")
-          fi
-          docker build -f "${{ matrix.dockerfile }}" "${ARGS[@]}" -t "$BASE:${{ github.sha }}" .
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
+          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          docker build -f api/Dockerfile \
+            --build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}" \
+            -t "$BASE:${{ github.sha }}" .
           docker push "$BASE:${{ github.sha }}"
-          echo "### ${{ matrix.image }} published" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ env.IMAGE }} published" >> "$GITHUB_STEP_SUMMARY"
           echo "- Image: \`$BASE:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"

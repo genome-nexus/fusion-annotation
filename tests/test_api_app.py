@@ -407,3 +407,62 @@ def test_web_ui_not_mounted_without_a_build(monkeypatch, tmp_path):
     c = TestClient(web_app.app)
     assert c.get("/").status_code == 404
     assert c.get("/health").status_code == 200
+
+
+MCP_HOST = "fusion-annotation.genomenexus.org"
+MCP_HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+
+
+def _rpc(method, params=None, id=1):
+    return {"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}
+
+
+@pytest.fixture()
+def mcp_app(static_provider, monkeypatch, tmp_path):
+    """A fresh API module: each FastMCP session manager can only run() once."""
+    (tmp_path / "index.html").write_text("<html>fusion ui</html>")
+    monkeypatch.setenv("FUSION_ANNOTATION_ALLOWED_HOSTS", MCP_HOST)
+    loaded = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_mcp", tmp_path)
+    monkeypatch.setattr(loaded.mcp_server, "_make_provider", lambda species, assembly: static_provider)
+    return loaded
+
+
+def test_mcp_served_at_mcp_on_the_public_host(mcp_app):
+    # `with` runs the app lifespan, which starts the MCP session manager.
+    with TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}") as c:
+        init = _rpc("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}})
+        r = c.post("/mcp", json=init, headers=MCP_HEADERS)
+        assert r.status_code == 200
+        assert r.json()["result"]["serverInfo"]["name"] == "fusion-annotation"
+
+        tools = c.post("/mcp", json=_rpc("tools/list", id=2), headers=MCP_HEADERS).json()
+        assert [t["name"] for t in tools["result"]["tools"]] == ["annotate_gene_fusion"]
+
+        call = c.post("/mcp", json=_rpc("tools/call", {
+            "name": "annotate_gene_fusion",
+            "arguments": {"five_gene": "EML4", "three_gene": "ALK",
+                          "five_exon": 13, "three_exon": 20, "include_diagram": False},
+        }, id=3), headers=MCP_HEADERS)
+        assert call.status_code == 200
+        assert not call.json()["result"].get("isError")
+
+        # The REST routes and the web UI keep working alongside it.
+        assert c.get("/health").text == "ok"
+        assert "fusion ui" in c.get("/").text
+
+
+def test_mcp_rejects_an_unlisted_host(mcp_app):
+    with TestClient(mcp_app.app, base_url="https://evil.example.com") as c:
+        r = c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS)
+        assert r.status_code == 421
+        # The Host check covers /mcp only.
+        assert c.get("/health").status_code == 200
+
+
+def test_mcp_needs_the_lifespan_to_run(mcp_app):
+    # Without the lifespan (plain TestClient, no `with`) the session manager
+    # has no task group; this is the failure the lifespan chaining prevents.
+    c = TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}", raise_server_exceptions=False)
+    assert c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code == 500

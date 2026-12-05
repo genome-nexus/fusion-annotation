@@ -13,12 +13,14 @@ re-runs the annotation, nothing is persisted server-side) and
 ``POST /api/annotate`` accepts the same fields as a JSON body for
 programmatic callers. Interactive OpenAPI docs are served at ``/api/docs``.
 
-Designed to run as a container on Cloud Run, alongside (not replacing) the
-MCP server.
+The same process also serves the built web UI at ``/`` and the MCP server
+(``server/app.py``) at ``/mcp``, so one container covers all three.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import asynccontextmanager
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -58,7 +60,37 @@ CORS_ORIGINS = [o.strip() for o in _cors_origins_env.split(",") if o.strip()] or
 
 limiter = Limiter(key_func=get_remote_address)
 
+
+def load_mcp_server(path: Path):
+    """Import the MCP server module (server/app.py) and return it.
+
+    ``server/`` is not a package and its module is also named ``app``, so it is
+    loaded by path under a unique name. It builds its ``FastMCP`` instance (and
+    reads ``FUSION_ANNOTATION_ALLOWED_HOSTS``) at import time.
+    """
+    spec = importlib.util.spec_from_file_location("fusion_annotation_mcp_server", path)
+    module = importlib.util.module_from_spec(spec)
+    # Registered before exec: FastMCP resolves the tool signatures' postponed
+    # annotations through sys.modules.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+mcp_server = load_mcp_server(Path(__file__).resolve().parent.parent / "server" / "app.py")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # FastAPI does not run a mounted sub-app's lifespan, and the MCP session
+    # manager's task group only exists inside run(); without this every /mcp
+    # request fails with a 500. run() may be entered once per FastMCP instance.
+    async with mcp_server.mcp.session_manager.run():
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="fusion-annotation API",
     description=(
         "Annotate a gene fusion at the protein level: reconstructs the chimeric "
@@ -332,6 +364,18 @@ def gene_curation(request: Request, params: BatchAnnotateRequest) -> dict:  # no
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+def mount_mcp(target: FastAPI, server) -> None:
+    """Serve the MCP streamable-HTTP endpoint at ``/mcp``.
+
+    The routes are added to ``target`` directly instead of ``target.mount()``:
+    the MCP app already routes ``/mcp`` itself, so a mount at ``/mcp`` would
+    serve ``/mcp/mcp`` and redirect ``/mcp``. Its Host-header (DNS-rebinding)
+    check lives in the transport, so it still covers only this endpoint. Must
+    run before ``mount_web`` so the web catch-all does not shadow it.
+    """
+    target.router.routes.extend(server.mcp.streamable_http_app().routes)
+
+
 # Built web UI (web/dist). The container image copies it to the same relative
 # path; override the location with FUSION_ANNOTATION_WEB_DIST.
 WEB_DIST = Path(
@@ -355,6 +399,7 @@ def mount_web(target: FastAPI, dist: Path) -> bool:
     return True
 
 
+mount_mcp(app, mcp_server)
 mount_web(app, WEB_DIST)
 
 

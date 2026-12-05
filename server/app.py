@@ -7,8 +7,10 @@ UCSC + CIViC — no Ensembl REST, no Claude Science dependency, ~1–2 s
 per annotation). Set ``FUSION_ANNOTATION_PROVIDER=rest`` to fall back to the
 legacy Ensembl-backed ``RestDataProvider``.
 
-Designed to run as a container on Cloud Run and be added as a remote
-connector in Claude.ai / Claude Desktop.
+In production this module is not run on its own: api/app.py imports it and
+serves its ``mcp`` at ``/mcp`` next to the REST API and web UI, so the same
+container can be added as a remote connector in Claude.ai / Claude Desktop.
+``python server/app.py`` still runs it standalone, for local use.
 """
 from __future__ import annotations
 
@@ -77,9 +79,10 @@ def normalize_allowed_host(entry: str) -> str:
 
 # Host header allowlist for the MCP transport's DNS-rebinding protection.
 # Set FUSION_ANNOTATION_ALLOWED_HOSTS to a comma-separated list of bare
-# hostnames (e.g. the Cloud Run service hostname, NOT a full URL) in
-# production. Defaults cover local testing and leave the door open for any
-# *.run.app hostname if unset.
+# hostnames (e.g. fusion-annotation.genomenexus.org, NOT a full URL) in
+# production. When unset the check is off and the defaults only cover local
+# testing. Behind api/app.py this guards /mcp only; the REST API and web UI
+# are not Host-checked.
 _allowed_hosts_env = os.environ.get("FUSION_ANNOTATION_ALLOWED_HOSTS", "").strip()
 ALLOWED_HOSTS = (
     [normalize_allowed_host(h) for h in _allowed_hosts_env.split(",") if h.strip()]
