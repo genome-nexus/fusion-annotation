@@ -207,8 +207,11 @@ the same container as the REST API and web UI: `api/app.py` serves it at `/mcp`.
 `/mcp` only accepts requests whose `Host` matches
 `FUSION_ANNOTATION_ALLOWED_HOSTS` (a bare hostname, set to the public name in
 the Kubernetes Deployment); any other host gets a `421`, while the web UI, the
-REST API and `/health` are unaffected. `python server/app.py` still runs the MCP
-server on its own for local use (`pip install -e ".[server]"`).
+REST API and `/health` are unaffected. `/mcp` is rate limited per client IP
+(`FUSION_ANNOTATION_MCP_RATE_LIMIT`, default `120/minute`; higher than the REST
+API's limit because one annotation is several JSON-RPC requests and hosted
+connectors share egress IPs), and answers `429` beyond it. `python server/app.py`
+still runs the MCP server on its own for local use (`pip install -e ".[server]"`).
 
 **Backend.** The server defaults to `GenomeNexusDataProvider` (Genome Nexus + UCSC +
 CIViC), which reduces per-call latency from ~50–95 s to ~1–2 s. To use the legacy

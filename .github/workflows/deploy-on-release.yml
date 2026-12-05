@@ -104,6 +104,9 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - if: steps.newest.outputs.promoted == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - if: steps.newest.outputs.promoted == 'true'
         name: Move latest to this release
         run: |
           BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"

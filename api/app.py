@@ -32,7 +32,11 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import PlainTextResponse
+from limits import parse as parse_rate_limit
+from limits.storage import MemoryStorage
+from limits.strategies import MovingWindowRateLimiter
 from pydantic import BaseModel, Field, field_validator
+from starlette.routing import Route
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -51,6 +55,12 @@ from fusion_annotation.provider_factory import make_provider  # noqa: E402
 # Per-IP rate limit, e.g. "30/minute" — protects the public deployment from
 # abuse without requiring API keys/accounts. Override in production via env var.
 RATE_LIMIT = os.environ.get("FUSION_ANNOTATION_RATE_LIMIT", "30/minute")
+
+# Per-IP limit on /mcp, separate from RATE_LIMIT because one annotation is several
+# JSON-RPC requests (initialize, tools/list, tools/call) and hosted connectors such
+# as Claude.ai reach us from a few shared egress IPs. It keeps an anonymous flood of
+# slow tool calls from starving the REST API and web UI that share this process.
+MCP_RATE_LIMIT = os.environ.get("FUSION_ANNOTATION_MCP_RATE_LIMIT", "120/minute")
 
 # Comma-separated list of allowed CORS origins. The bundled web UI is served from
 # this same origin and needs none; this is for other browser callers. Defaults to
@@ -364,16 +374,40 @@ def gene_curation(request: Request, params: BatchAnnotateRequest) -> dict:  # no
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def mount_mcp(target: FastAPI, server) -> None:
-    """Serve the MCP streamable-HTTP endpoint at ``/mcp``.
+class RateLimited:
+    """ASGI wrapper applying a per-client-IP limit; slowapi only covers decorated routes."""
+
+    def __init__(self, app, rate: str):
+        self.app = app
+        self.item = parse_rate_limit(rate)
+        self.strategy = MovingWindowRateLimiter(MemoryStorage())
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get("client")
+        key = client[0] if client else "unknown"
+        if scope["type"] == "http" and not self.strategy.hit(self.item, key):
+            response = PlainTextResponse(
+                "Rate limit exceeded", status_code=429, headers={"Retry-After": "60"})
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def mount_mcp(target: FastAPI, server, rate: str = MCP_RATE_LIMIT) -> None:
+    """Serve the MCP streamable-HTTP endpoint at ``/mcp``, rate limited per IP.
 
     The routes are added to ``target`` directly instead of ``target.mount()``:
     the MCP app already routes ``/mcp`` itself, so a mount at ``/mcp`` would
     serve ``/mcp/mcp`` and redirect ``/mcp``. Its Host-header (DNS-rebinding)
     check lives in the transport, so it still covers only this endpoint. Must
-    run before ``mount_web`` so the web catch-all does not shadow it.
+    run before ``mount_web`` so the web catch-all does not shadow it. The path is
+    also registered with a trailing slash: that catch-all would otherwise answer
+    ``/mcp/`` itself (405) instead of redirecting it.
     """
-    target.router.routes.extend(server.mcp.streamable_http_app().routes)
+    for route in server.mcp.streamable_http_app().routes:
+        limited = RateLimited(route.endpoint, rate)
+        target.router.routes.append(Route(route.path, endpoint=limited))
+        target.router.routes.append(Route(route.path.rstrip("/") + "/", endpoint=limited))
 
 
 # Built web UI (web/dist). The container image copies it to the same relative

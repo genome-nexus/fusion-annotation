@@ -466,3 +466,24 @@ def test_mcp_needs_the_lifespan_to_run(mcp_app):
     # has no task group; this is the failure the lifespan chaining prevents.
     c = TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}", raise_server_exceptions=False)
     assert c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code == 500
+
+
+def test_mcp_trailing_slash_reaches_the_mcp_handler(mcp_app):
+    # The web UI's catch-all mount would otherwise answer /mcp/ with a 405.
+    with TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}", follow_redirects=False) as c:
+        r = c.post("/mcp/", json=_rpc("tools/list"), headers=MCP_HEADERS)
+        assert r.status_code == 200
+        assert [t["name"] for t in r.json()["result"]["tools"]] == ["annotate_gene_fusion"]
+
+
+def test_mcp_is_rate_limited_per_ip(monkeypatch, tmp_path):
+    monkeypatch.setenv("FUSION_ANNOTATION_MCP_RATE_LIMIT", "2/minute")
+    monkeypatch.setenv("FUSION_ANNOTATION_ALLOWED_HOSTS", MCP_HOST)
+    limited = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_mcp_limited", tmp_path)
+    with TestClient(limited.app, base_url=f"https://{MCP_HOST}") as c:
+        codes = [c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code
+                 for _ in range(3)]
+        assert codes == [200, 200, 429]
+        # The slash form shares the budget, and the rest of the app is unaffected.
+        assert c.post("/mcp/", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code == 429
+        assert c.get("/health").status_code == 200
