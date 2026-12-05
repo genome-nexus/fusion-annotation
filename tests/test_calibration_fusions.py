@@ -10,12 +10,16 @@ Breakpoint sources and caveats
 ------------------------------
 MED14::HOXA9: MED14 exon 23 joined to HOXA9 exon 1, in-frame, as reported in
 Wang et al., Front Oncol 2021 (doi:10.3389/fonc.2021.690218), an adult T/myeloid
-MPAL case. The paper names no transcript or coordinates. On the Ensembl canonical
-transcripts, taking those exon numbers literally (E23;A1) gives a *frameshift*,
-and HOXA9 exon 1 would also bring in the whole 5' end of the gene. The in-frame
-junction that keeps the HOXA9 homeodomain is E23;A2, so both are pinned here and
-the discrepancy with the paper is documented rather than hidden. Neither
-numbering reproduces the paper's 1153 aa product (E23;A2 gives 1123 aa).
+MPAL case. The paper names no transcript or coordinates. The VICC GFO talk slides
+score the same fusion (9, likely oncogenic) from three reports (PMIDs 34367969 and
+30209392 in MPAL, 37400763 in T-ALL) and draw the breakpoint as MED14 exon 24 to
+HOXA9 exon 1, in-frame, for the B-ALL case under study. On the Ensembl canonical
+transcripts, taking exon numbers literally (E23;A1) gives a *frameshift*, and so
+does E24;A1. The in-frame junction that keeps the HOXA9 homeodomain is E23;A2, so
+E23;A1 and E23;A2 are pinned here and the exon-numbering discrepancy is documented
+rather than hidden. Neither numbering reproduces the paper's 1153 aa product
+(E23;A2 gives 1123 aa), and the E24 case is not pinned because the HOXA9
+transcript behind the slides' "exon 1 (164 aa)" is unknown.
 
 ZNF708::RB1: GRCh37 genomic breakpoints chr19:21512012 (ZNF708, RefSeq
 NM_001297560.1 exon 1) and chr13:49027129 (RB1, RefSeq NM_000321.2 exon 18),
