@@ -473,12 +473,14 @@ The API and MCP server run on Kubernetes, managed by Argo CD from
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
 pushes `genomenexus/fusion-annotation-api` and
-`genomenexus/fusion-annotation-mcp` images tagged with the release tag, and
-deploys the web UI to GitHub Pages. Rolling a release out means bumping the
-pinned image tags in `knowledgesystems-k8s-deployment`. For an ad-hoc build
-between releases, trigger
+`genomenexus/fusion-annotation-mcp` images tagged with the release tag, the
+commit SHA and `latest`, and deploys the web UI to GitHub Pages. The
+Deployments run `:latest` and [Keel](https://keel.sh) rolls them when it moves,
+so a release reaches production within a few minutes with no further step. For
+an ad-hoc deploy between releases, trigger
 [`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually; it
-pushes SHA-tagged images and redeploys the web UI.
+pushes SHA-tagged and `latest` images from the ref it is run on and redeploys
+the web UI.
 
 The API is served at `https://fusion-annotation.genomenexus.org` (docs at
 `/api/docs`). Its URL is baked into the web build, and its CORS allowlist

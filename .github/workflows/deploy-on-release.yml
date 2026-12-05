@@ -2,18 +2,18 @@ name: Deploy on release
 
 # Fires whenever a GitHub Release is published (not just drafted).
 # Publishes the REST API and MCP server container images to Docker Hub, tagged
-# with the release tag and the commit SHA, and deploys the web UI to GitHub
-# Pages. The images are run on Kubernetes by Argo CD; the image tag is pinned in
-# knowledgesystems-k8s-deployment
-# (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation),
-# so rolling out a release means bumping that tag there.
+# with the release tag, the commit SHA and `latest`, and deploys the web UI to
+# GitHub Pages. The Deployments in knowledgesystems-k8s-deployment
+# (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) run
+# `:latest`, and Keel in the cluster polls Docker Hub and rolls them when its
+# digest changes, so a release reaches production within a few minutes with no
+# further step.
 #
-# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), and
-# the API runs from the image tag pinned in knowledgesystems-k8s-deployment, so
+# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), so
 # deploy-web-pages waits for publish-images and refuses to publish unless the API
 # host is serving and allows the Pages origin. The check cannot tell which
-# version is running: bump the pinned tag before (or right after) a release that
-# changes the API contract the web UI uses.
+# version is running, and Keel's poll means the API can lag the web UI by a few
+# minutes after a release.
 #
 # Required secrets:
 #   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account with push access
@@ -64,11 +64,13 @@ jobs:
           BASE="${{ env.DOCKERHUB_ORG }}/${{ matrix.image }}"
           docker build -f "${{ matrix.dockerfile }}" -t "$BASE:${{ github.sha }}" .
           docker tag "$BASE:${{ github.sha }}" "$BASE:${{ github.ref_name }}"
+          docker tag "$BASE:${{ github.sha }}" "$BASE:latest"
           docker push "$BASE:${{ github.sha }}"
           docker push "$BASE:${{ github.ref_name }}"
+          docker push "$BASE:latest"
           echo "### Released ${{ github.ref_name }} -- ${{ matrix.image }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Image: \`$BASE:${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Pin this tag in knowledgesystems-k8s-deployment to roll it out." >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`$BASE:latest\` moved; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"
 
   deploy-web-pages:
     needs: publish-images

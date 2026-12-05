@@ -1,17 +1,16 @@
 name: Deploy API + Web
 
 # Manual trigger only -- publishes the REST API and MCP server images to Docker
-# Hub (tagged with the commit SHA) and deploys the web UI to GitHub Pages
-# without cutting a release. Argo CD runs the images from the tag pinned in
-# knowledgesystems-k8s-deployment; use this to publish a build to pin there, or
-# to pick up a web-only change between releases.
+# Hub (tagged with the commit SHA and `latest`) and deploys the web UI to GitHub
+# Pages without cutting a release. The Kubernetes Deployments run `:latest` and
+# Keel rolls them when it moves (see deploy-on-release.yml), so this deploys
+# whichever ref it is run on to production.
 #
-# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), and
-# the API runs from the image tag pinned in knowledgesystems-k8s-deployment, so
+# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), so
 # deploy-web-pages waits for publish-images and refuses to publish unless the API
 # host is serving and allows the Pages origin. The check cannot tell which
-# version is running: bump the pinned tag before (or right after) a release that
-# changes the API contract the web UI uses.
+# version is running, and Keel's poll means the API can lag the web UI by a few
+# minutes.
 #
 # Required secrets:
 #   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account with push access
@@ -50,11 +49,13 @@ jobs:
 
       - name: Build and push image
         run: |
-          IMAGE="${{ env.DOCKERHUB_ORG }}/${{ matrix.image }}:${{ github.sha }}"
-          docker build -f "${{ matrix.dockerfile }}" -t "$IMAGE" .
-          docker push "$IMAGE"
+          BASE="${{ env.DOCKERHUB_ORG }}/${{ matrix.image }}"
+          docker build -f "${{ matrix.dockerfile }}" -t "$BASE:${{ github.sha }}" .
+          docker tag "$BASE:${{ github.sha }}" "$BASE:latest"
+          docker push "$BASE:${{ github.sha }}"
+          docker push "$BASE:latest"
           echo "### ${{ matrix.image }} published" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:${{ github.sha }}\` (also \`latest\`; Keel rolls the Deployment on its next poll)" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-web-pages:
     needs: publish-images
