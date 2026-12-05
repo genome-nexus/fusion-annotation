@@ -6,8 +6,12 @@ name: Deploy API + Web
 # knowledgesystems-k8s-deployment; use this to publish a build to pin there, or
 # to pick up a web-only change between releases.
 #
-# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite).
-# Both that URL and the Pages origin are fixed, so the jobs are independent.
+# The web SPA bakes the API's URL into its JS bundle at *build* time (Vite), and
+# the API runs from the image tag pinned in knowledgesystems-k8s-deployment, so
+# deploy-web-pages waits for publish-images and refuses to publish unless the API
+# host is serving and allows the Pages origin. The check cannot tell which
+# version is running: bump the pinned tag before (or right after) a release that
+# changes the API contract the web UI uses.
 #
 # Required secrets:
 #   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account with push access
@@ -53,6 +57,7 @@ jobs:
           echo "- Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-web-pages:
+    needs: publish-images
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -62,6 +67,20 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check the API is serving
+        run: |
+          # The bundle bakes in $API_URL, so don't publish it unless that host answers
+          # and allows the Pages origin.
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors -o /dev/null \
+            "$API_URL/health"
+          ORIGIN=https://genome-nexus.github.io
+          ALLOWED=$(curl -fsS -D - -o /dev/null -H "Origin: $ORIGIN" "$API_URL/health" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="access-control-allow-origin" {print $2}')
+          if [ "$ALLOWED" != "$ORIGIN" ] && [ "$ALLOWED" != "*" ]; then
+            echo "::error::$API_URL does not allow origin $ORIGIN (access-control-allow-origin: '${ALLOWED}')"
+            exit 1
+          fi
 
       - uses: actions/setup-node@v4
         with:
