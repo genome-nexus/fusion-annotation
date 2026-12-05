@@ -1,171 +1,114 @@
 name: Deploy on release
 
-# Fires automatically whenever a GitHub Release is published (not just drafted).
-# Deploys the REST API to Cloud Run (image tagged with the release tag and
-# :latest) and the web UI to GitHub Pages (static, no container).
+# Fires whenever a GitHub Release is published (not just drafted).
+# Publishes the one fusion-annotation image to Docker Hub, tagged with the release
+# tag and the commit SHA. It serves the REST API, the web UI and the MCP server
+# (see api/Dockerfile and api/app.py). The Deployment in
+# knowledgesystems-k8s-deployment
+# (argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation) runs
+# `:latest`, and Keel in the cluster polls Docker Hub and rolls it when its
+# digest changes.
 #
-# The MCP server is NOT auto-deployed here -- it's stopped (see
-# server/deploy.sh / ops notes) to control Cloud Run cost after the runaway
-# billing found in issue #44. Deploy it manually with server/deploy.sh if/when
-# it's brought back.
+# `latest` is what production runs, so promote-latest moves it only after the
+# image has built, and only when this is the newest release: publishing an older
+# tag or a hotfix leaves `latest` alone. "Newest" is GitHub's latest release: it
+# excludes prereleases and drafts and is ordered by the commit date of the tag,
+# so a release cut from an older commit never counts. Keel then rolls the release
+# out within a few minutes with no further step.
 #
-# api/ and web/ have a one-way build-time dependency: the web SPA bakes the
-# API's URL into its JS bundle at *build* time (Vite), so deploy-web-pages
-# needs deploy-api's URL first. Unlike the old Cloud-Run-hosted web/, the
-# Pages origin (https://genome-nexus.github.io) is fixed and known in
-# advance, so deploy-api can set the API's CORS allowlist to it directly —
-# no more "deploy web, discover its URL, then lock down CORS" second step.
+# The web UI and MCP server ride in the same image, so they need no separate deploy
+# and always match the API version.
 #
 # Required secrets:
-#   GCP_SA_KEY                      — service-account JSON with Cloud Run Admin +
-#                                     Artifact Registry Writer + Cloud Build Editor
-#
-# deploy-web-pages builds the SPA from the released commit and pushes the
-# built output to the `gh-pages` branch (classic branch-based Pages source —
-# Settings → Pages → Build and deployment → Source: "Deploy from a branch").
-# This means the live site always reflects exactly what was last released,
-# and — unlike the GitHub-Actions-artifact Pages method — it doesn't go
-# through a GitHub "environment" deployment gate, so there's no branch-vs-tag
-# policy mismatch to worry about (release events run on a tag ref, which a
-# branch-only environment policy cannot match).
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account (and an access token
+#                                          with Read & Write) that can push to the
+#                                          DOCKERHUB_NAMESPACE below
 on:
   release:
     types: [published]
 
 env:
-  GCP_PROJECT: fusion-annotation
-  GCP_REGION: us-central1
-  AR_REPO: fusion-annotation
-  PAGES_ORIGIN: https://genome-nexus.github.io
+  DOCKERHUB_NAMESPACE: gaojianjiong
+  IMAGE: fusion-annotation
 
 jobs:
-  deploy-api:
+  publish-images:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      SERVICE: fusion-annotation-api
-    outputs:
-      url: ${{ steps.url.outputs.url }}
-
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
 
-      - id: auth
-        uses: google-github-actions/auth@v2
+      - uses: docker/login-action@v3
         with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Ensure Artifact Registry repo exists
-        run: |
-          gcloud artifacts repositories describe "${{ env.AR_REPO }}" \
-            --location="${{ env.GCP_REGION }}" --project="${{ env.GCP_PROJECT }}" \
-          || gcloud artifacts repositories create "${{ env.AR_REPO }}" \
-            --repository-format=docker --location="${{ env.GCP_REGION }}" \
-            --project="${{ env.GCP_PROJECT }}" \
-            --description="fusion-annotation container images"
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push image
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          BASE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE }}"
-          IMAGE_SHA="$BASE:${{ github.sha }}"
-          IMAGE_TAG="$BASE:${{ github.ref_name }}"
-          IMAGE_LATEST="$BASE:latest"
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
+          # The version and commit are shown in the web UI's footer.
+          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          docker build -f api/Dockerfile \
+            --build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}" \
+            -t "$BASE:${{ github.sha }}" .
+          docker tag "$BASE:${{ github.sha }}" "$BASE:$TAG"
+          docker push "$BASE:${{ github.sha }}"
+          docker push "$BASE:$TAG"
+          echo "### Released $TAG -- ${{ env.IMAGE }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:$TAG\` (\`${{ github.sha }}\`)" >> "$GITHUB_STEP_SUMMARY"
 
-          docker build -f api/Dockerfile -t "$IMAGE_SHA" .
-          docker tag "$IMAGE_SHA" "$IMAGE_TAG"
-          docker tag "$IMAGE_SHA" "$IMAGE_LATEST"
-          docker push "$IMAGE_SHA"
-          docker push "$IMAGE_TAG"
-          docker push "$IMAGE_LATEST"
-
-          echo "IMAGE=$IMAGE_SHA" >> "$GITHUB_ENV"
-
-      - name: Deploy to Cloud Run
-        run: |
-          # The web UI's origin is GitHub Pages, which is a fixed, known
-          # origin (not discovered after a Cloud Run deploy like before), so
-          # CORS can be locked down to it directly on every deploy.
-          gcloud run deploy "${{ env.SERVICE }}" \
-            --image "$IMAGE" \
-            --project "${{ env.GCP_PROJECT }}" \
-            --region "${{ env.GCP_REGION }}" \
-            --allow-unauthenticated \
-            --max-instances=2 \
-            --min-instances=0 \
-            --memory=512Mi \
-            --cpu=1 \
-            --update-env-vars="^;^FUSION_ANNOTATION_CORS_ORIGINS=${{ env.PAGES_ORIGIN }}" \
-            --quiet
-
-      - name: Print service URL
-        id: url
-        run: |
-          URL=$(gcloud run services describe "${{ env.SERVICE }}" \
-            --region "${{ env.GCP_REGION }}" --project "${{ env.GCP_PROJECT }}" \
-            --format='value(status.url)')
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "Service URL: $URL"
-          echo "### Released ${{ github.ref_name }} — API deployed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Service URL: $URL" >> "$GITHUB_STEP_SUMMARY"
-          echo "- API docs: $URL/api/docs" >> "$GITHUB_STEP_SUMMARY"
-          echo "- CORS allowlisted origin: ${{ env.PAGES_ORIGIN }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
-
-  deploy-web-pages:
-    needs: deploy-api
+  promote-latest:
+    needs: publish-images
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+    # Serializes promotions so two releases can't interleave their pushes.
+    # GitHub keeps one running and one pending run per group, so a third queued run
+    # replaces the pending one: re-run a dropped release from the Actions tab.
     concurrency:
-      group: gh-pages
+      group: promote-latest
       cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install dependencies
-        working-directory: web
-        run: npm ci
-
-      - name: Read package version
-        id: pkg_version
-        run: |
-          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build (VITE_API_BASE_URL baked in at build time)
-        working-directory: web
+      - name: Check this is the newest release
+        id: newest
         env:
-          VITE_API_BASE_URL: ${{ needs.deploy-api.outputs.url }}
-          VITE_APP_VERSION: ${{ steps.pkg_version.outputs.version }}
-          VITE_COMMIT_SHA: ${{ github.sha }}
-        run: npm run build
-
-      - name: Publish to gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: web/dist
-          publish_branch: gh-pages
-
-      - name: Summary
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          echo "### Released ${{ github.ref_name }} — Web UI deployed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Page URL: https://genome-nexus.github.io/fusion-annotation/" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Built against API: ${{ needs.deploy-api.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+          retry() { for _ in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
+          # An API failure must fail the job: only a successful lookup that names a
+          # different tag is a deliberate skip.
+          NEWEST=$(retry gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name) || NEWEST=""
+          if [ -z "$NEWEST" ]; then
+            echo "::error::Could not read the newest release from the GitHub API"
+            exit 1
+          fi
+          if [ "$NEWEST" = "$TAG" ]; then
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is not the newest release (newest: '$NEWEST'); leaving latest alone"
+            echo "### $TAG is not the newest release; latest not moved" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.newest.outputs.promoted == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - if: steps.newest.outputs.promoted == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - if: steps.newest.outputs.promoted == 'true'
+        name: Move latest to this release
+        run: |
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
+          docker buildx imagetools create --tag "$BASE:latest" "$BASE:${{ github.sha }}"
+          echo "- \`$BASE:latest\` now points at \`${{ github.sha }}\`; Keel rolls the Kubernetes Deployment on its next poll." >> "$GITHUB_STEP_SUMMARY"

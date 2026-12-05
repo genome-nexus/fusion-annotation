@@ -371,3 +371,119 @@ def test_rate_limit_returns_429(static_provider, monkeypatch):
     assert limited_client.get("/api/annotate", params=params).status_code == 200
     r = limited_client.get("/api/annotate", params=params)
     assert r.status_code == 429
+
+
+def _load_app_with_web_dist(monkeypatch, name, dist):
+    monkeypatch.setenv("FUSION_ANNOTATION_WEB_DIST", str(dist))
+    spec = importlib.util.spec_from_file_location(name, _API_APP_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_web_ui_served_at_root_without_shadowing_api(static_provider, monkeypatch, tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html>fusion ui</html>")
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)")
+    web_app = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_web", tmp_path)
+    monkeypatch.setattr(web_app, "make_provider", lambda species, assembly: static_provider)
+    c = TestClient(web_app.app)
+
+    assert "fusion ui" in c.get("/").text
+    # Permalinks are query strings on "/", which must still serve the page.
+    assert "fusion ui" in c.get("/", params={"five_gene": "EML4"}).text
+    assert c.get("/assets/app.js").text == "console.log(1)"
+    assert c.get("/missing.js").status_code == 404
+    # API routes registered before the mount keep winning.
+    assert c.get("/health").text == "ok"
+    assert c.get("/api/docs").status_code == 200
+    params = {"five_gene": "EML4", "three_gene": "ALK", "five_exon": 13, "three_exon": 20}
+    assert c.get("/api/annotate", params=params).status_code == 200
+
+
+def test_web_ui_not_mounted_without_a_build(monkeypatch, tmp_path):
+    web_app = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_noweb", tmp_path)
+    c = TestClient(web_app.app)
+    assert c.get("/").status_code == 404
+    assert c.get("/health").status_code == 200
+
+
+MCP_HOST = "fusion-annotation.genomenexus.org"
+MCP_HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+
+
+def _rpc(method, params=None, id=1):
+    return {"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}
+
+
+@pytest.fixture()
+def mcp_app(static_provider, monkeypatch, tmp_path):
+    """A fresh API module: each FastMCP session manager can only run() once."""
+    (tmp_path / "index.html").write_text("<html>fusion ui</html>")
+    monkeypatch.setenv("FUSION_ANNOTATION_ALLOWED_HOSTS", MCP_HOST)
+    loaded = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_mcp", tmp_path)
+    monkeypatch.setattr(loaded.mcp_server, "_make_provider", lambda species, assembly: static_provider)
+    return loaded
+
+
+def test_mcp_served_at_mcp_on_the_public_host(mcp_app):
+    # `with` runs the app lifespan, which starts the MCP session manager.
+    with TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}") as c:
+        init = _rpc("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}})
+        r = c.post("/mcp", json=init, headers=MCP_HEADERS)
+        assert r.status_code == 200
+        assert r.json()["result"]["serverInfo"]["name"] == "fusion-annotation"
+
+        tools = c.post("/mcp", json=_rpc("tools/list", id=2), headers=MCP_HEADERS).json()
+        assert [t["name"] for t in tools["result"]["tools"]] == ["annotate_gene_fusion"]
+
+        call = c.post("/mcp", json=_rpc("tools/call", {
+            "name": "annotate_gene_fusion",
+            "arguments": {"five_gene": "EML4", "three_gene": "ALK",
+                          "five_exon": 13, "three_exon": 20, "include_diagram": False},
+        }, id=3), headers=MCP_HEADERS)
+        assert call.status_code == 200
+        assert not call.json()["result"].get("isError")
+
+        # The REST routes and the web UI keep working alongside it.
+        assert c.get("/health").text == "ok"
+        assert "fusion ui" in c.get("/").text
+
+
+def test_mcp_rejects_an_unlisted_host(mcp_app):
+    with TestClient(mcp_app.app, base_url="https://evil.example.com") as c:
+        r = c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS)
+        assert r.status_code == 421
+        # The Host check covers /mcp only.
+        assert c.get("/health").status_code == 200
+
+
+def test_mcp_needs_the_lifespan_to_run(mcp_app):
+    # Without the lifespan (plain TestClient, no `with`) the session manager
+    # has no task group; this is the failure the lifespan chaining prevents.
+    c = TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}", raise_server_exceptions=False)
+    assert c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code == 500
+
+
+def test_mcp_trailing_slash_reaches_the_mcp_handler(mcp_app):
+    # The web UI's catch-all mount would otherwise answer /mcp/ with a 405.
+    with TestClient(mcp_app.app, base_url=f"https://{MCP_HOST}", follow_redirects=False) as c:
+        r = c.post("/mcp/", json=_rpc("tools/list"), headers=MCP_HEADERS)
+        assert r.status_code == 200
+        assert [t["name"] for t in r.json()["result"]["tools"]] == ["annotate_gene_fusion"]
+
+
+def test_mcp_is_rate_limited_per_ip(monkeypatch, tmp_path):
+    monkeypatch.setenv("FUSION_ANNOTATION_MCP_RATE_LIMIT", "2/minute")
+    monkeypatch.setenv("FUSION_ANNOTATION_ALLOWED_HOSTS", MCP_HOST)
+    limited = _load_app_with_web_dist(monkeypatch, "fusion_annotation_api_app_mcp_limited", tmp_path)
+    with TestClient(limited.app, base_url=f"https://{MCP_HOST}") as c:
+        codes = [c.post("/mcp", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code
+                 for _ in range(3)]
+        assert codes == [200, 200, 429]
+        # The slash form shares the budget, and the rest of the app is unaffected.
+        assert c.post("/mcp/", json=_rpc("tools/list"), headers=MCP_HEADERS).status_code == 429
+        assert c.get("/health").status_code == 200

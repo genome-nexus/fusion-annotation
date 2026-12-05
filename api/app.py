@@ -13,13 +13,16 @@ re-runs the annotation, nothing is persisted server-side) and
 ``POST /api/annotate`` accepts the same fields as a JSON body for
 programmatic callers. Interactive OpenAPI docs are served at ``/api/docs``.
 
-Designed to run as a container on Cloud Run, alongside (not replacing) the
-MCP server.
+The same process also serves the built web UI at ``/`` and the MCP server
+(``server/app.py``) at ``/mcp``, so one container covers all three.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import asynccontextmanager
+import importlib.util
 import os
+from pathlib import Path
 import sys
 import threading
 from typing import Optional
@@ -27,8 +30,13 @@ from typing import Optional
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import PlainTextResponse
+from limits import parse as parse_rate_limit
+from limits.storage import MemoryStorage
+from limits.strategies import MovingWindowRateLimiter
 from pydantic import BaseModel, Field, field_validator
+from starlette.routing import Route
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -48,15 +56,51 @@ from fusion_annotation.provider_factory import make_provider  # noqa: E402
 # abuse without requiring API keys/accounts. Override in production via env var.
 RATE_LIMIT = os.environ.get("FUSION_ANNOTATION_RATE_LIMIT", "30/minute")
 
-# Comma-separated list of allowed CORS origins for the web/ SPA. Defaults to
-# "*" (open) since this is a public, unauthenticated demo API; lock this down
-# to the deployed SPA's origin in production via env var.
+# Per-IP limit on /mcp, separate from RATE_LIMIT because one annotation is several
+# JSON-RPC requests (initialize, tools/list, tools/call) and hosted connectors such
+# as Claude.ai reach us from a few shared egress IPs. It keeps an anonymous flood of
+# slow tool calls from starving the REST API and web UI that share this process.
+MCP_RATE_LIMIT = os.environ.get("FUSION_ANNOTATION_MCP_RATE_LIMIT", "120/minute")
+
+# Comma-separated list of allowed CORS origins. The bundled web UI is served from
+# this same origin and needs none; this is for other browser callers. Defaults to
+# "*" (open) since this is a public, unauthenticated API.
 _cors_origins_env = os.environ.get("FUSION_ANNOTATION_CORS_ORIGINS", "*").strip()
 CORS_ORIGINS = [o.strip() for o in _cors_origins_env.split(",") if o.strip()] or ["*"]
 
 limiter = Limiter(key_func=get_remote_address)
 
+
+def load_mcp_server(path: Path):
+    """Import the MCP server module (server/app.py) and return it.
+
+    ``server/`` is not a package and its module is also named ``app``, so it is
+    loaded by path under a unique name. It builds its ``FastMCP`` instance (and
+    reads ``FUSION_ANNOTATION_ALLOWED_HOSTS``) at import time.
+    """
+    spec = importlib.util.spec_from_file_location("fusion_annotation_mcp_server", path)
+    module = importlib.util.module_from_spec(spec)
+    # Registered before exec: FastMCP resolves the tool signatures' postponed
+    # annotations through sys.modules.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+mcp_server = load_mcp_server(Path(__file__).resolve().parent.parent / "server" / "app.py")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # FastAPI does not run a mounted sub-app's lifespan, and the MCP session
+    # manager's task group only exists inside run(); without this every /mcp
+    # request fails with a 500. run() may be entered once per FastMCP instance.
+    async with mcp_server.mcp.session_manager.run():
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="fusion-annotation API",
     description=(
         "Annotate a gene fusion at the protein level: reconstructs the chimeric "
@@ -328,6 +372,69 @@ def gene_curation(request: Request, params: BatchAnnotateRequest) -> dict:  # no
         )
     except GeneCurationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class RateLimited:
+    """ASGI wrapper applying a per-client-IP limit; slowapi only covers decorated routes."""
+
+    def __init__(self, app, rate: str):
+        self.app = app
+        self.item = parse_rate_limit(rate)
+        self.strategy = MovingWindowRateLimiter(MemoryStorage())
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get("client")
+        key = client[0] if client else "unknown"
+        if scope["type"] == "http" and not self.strategy.hit(self.item, key):
+            response = PlainTextResponse(
+                "Rate limit exceeded", status_code=429, headers={"Retry-After": "60"})
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def mount_mcp(target: FastAPI, server, rate: str = MCP_RATE_LIMIT) -> None:
+    """Serve the MCP streamable-HTTP endpoint at ``/mcp``, rate limited per IP.
+
+    The routes are added to ``target`` directly instead of ``target.mount()``:
+    the MCP app already routes ``/mcp`` itself, so a mount at ``/mcp`` would
+    serve ``/mcp/mcp`` and redirect ``/mcp``. Its Host-header (DNS-rebinding)
+    check lives in the transport, so it still covers only this endpoint. Must
+    run before ``mount_web`` so the web catch-all does not shadow it. The path is
+    also registered with a trailing slash: that catch-all would otherwise answer
+    ``/mcp/`` itself (405) instead of redirecting it.
+    """
+    for route in server.mcp.streamable_http_app().routes:
+        limited = RateLimited(route.endpoint, rate)
+        target.router.routes.append(Route(route.path, endpoint=limited))
+        target.router.routes.append(Route(route.path.rstrip("/") + "/", endpoint=limited))
+
+
+# Built web UI (web/dist). The container image copies it to the same relative
+# path; override the location with FUSION_ANNOTATION_WEB_DIST.
+WEB_DIST = Path(
+    os.environ.get(
+        "FUSION_ANNOTATION_WEB_DIST",
+        Path(__file__).resolve().parent.parent / "web" / "dist",
+    )
+)
+
+
+def mount_web(target: FastAPI, dist: Path) -> bool:
+    """Serve the built web UI from ``dist`` at ``/`` when it exists.
+
+    Mounted after every API route, so ``/api/*`` and ``/health`` match first.
+    Returns False (and mounts nothing) when there is no build, as in local
+    development and in the API tests.
+    """
+    if not (dist / "index.html").is_file():
+        return False
+    target.mount("/", StaticFiles(directory=dist, html=True), name="web")
+    return True
+
+
+mount_mcp(app, mcp_server)
+mount_web(app, WEB_DIST)
 
 
 if __name__ == "__main__":

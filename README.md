@@ -198,17 +198,25 @@ docstring for a FastMCP example.
 
 ### Using the deployed MCP server
 
-A hosted copy of the server is live. To get the URL, check the latest
-[deploy workflow run](https://github.com/genome-nexus/fusion-annotation/actions/workflows/deploy-mcp-server.yml)
-or the Cloud Run console.
+The server runs on Kubernetes (Argo CD, `knowledgesystems-k8s-deployment`) in
+the same container as the REST API and web UI: `api/app.py` serves it at `/mcp`.
 
-- MCP endpoint: `https://<your-cloud-run-url>/mcp`
-- Health check: `https://<your-cloud-run-url>/health`
+- MCP endpoint: `https://fusion-annotation.genomenexus.org/mcp`
+- Health check: `https://fusion-annotation.genomenexus.org/health`
+
+`/mcp` only accepts requests whose `Host` matches
+`FUSION_ANNOTATION_ALLOWED_HOSTS` (a bare hostname, set to the public name in
+the Kubernetes Deployment); any other host gets a `421`, while the web UI, the
+REST API and `/health` are unaffected. `/mcp` is rate limited per client IP
+(`FUSION_ANNOTATION_MCP_RATE_LIMIT`, default `120/minute`; higher than the REST
+API's limit because one annotation is several JSON-RPC requests and hosted
+connectors share egress IPs), and answers `429` beyond it. `python server/app.py`
+still runs the MCP server on its own for local use (`pip install -e ".[server]"`).
 
 **Backend.** The server defaults to `GenomeNexusDataProvider` (Genome Nexus + UCSC +
 CIViC), which reduces per-call latency from ~50–95 s to ~1–2 s. To use the legacy
-Ensembl-backed provider, set `FUSION_ANNOTATION_PROVIDER=rest` in the Cloud Run
-service environment.
+Ensembl-backed provider, set `FUSION_ANNOTATION_PROVIDER=rest` in the
+server's container environment.
 
 > **Note on canonical transcripts.** GN's canonical transcript can differ from
 > Ensembl's for some genes (confirmed: ROS1 uses `ENST00000368508` on GN vs
@@ -219,7 +227,7 @@ service environment.
 To use it from Claude.ai or Claude Desktop as a remote connector:
 
 1. Open **Settings → Connectors**.
-2. Add a **custom connector** with URL `https://<your-cloud-run-url>/mcp`.
+2. Add a **custom connector** with URL `https://fusion-annotation.genomenexus.org/mcp`.
 3. Connect, then call the `annotate_gene_fusion` tool.
 
 The server also serves the [`fusion-oncogenicity-scoring`](.claude/skills/fusion-oncogenicity-scoring/SKILL.md)
@@ -401,13 +409,14 @@ components sit on top of the same core engine:
   same convention). Unauthenticated by design, protected instead by per-IP
   rate limiting (`FUSION_ANNOTATION_RATE_LIMIT`, default `30/minute`) and a
   configurable CORS allowlist (`FUSION_ANNOTATION_CORS_ORIGINS`, default `*`).
+  When `web/dist` exists it also serves the web UI at `/`.
 - **`web/`** — a React + TypeScript SPA (Vite) that calls `api/` for a
   single-fusion lookup tab, a separate batch annotation tab, an HGVS.p-like
   result summary, a domain-retention table, and an interactive SVG domain
   diagram (the in-browser version of the figure at the top of this README).
   The current single-fusion lookup is always reflected in the URL query
-  string, so the address bar doubles as the permalink. Deployed as a static
-  site on **GitHub Pages** — no server, no container, $0 hosting cost.
+  string, so the address bar doubles as the permalink. Built into the API
+  container image and served by `api/` at `/`, so it needs no hosting of its own.
 
 The server-side curation endpoint accepts the same batch fusion rows as
 annotation, but it does not require every row to have exon or genomic
@@ -469,32 +478,29 @@ python api/app.py                 # serves on :8080 by default
 cd web && npm install && npm run dev   # proxies /api to localhost:8080
 ```
 
-Deploy the API manually to Cloud Run with `api/deploy.sh` (same pattern as
-`server/deploy.sh` for the MCP server); build+deploy the web UI manually with
-`cd web && npm run build`, publishing `dist/` to the `gh-pages` branch. Or
-automatically: every published GitHub Release triggers
+The REST API, the web UI and the MCP server run as one container on Kubernetes,
+managed by Argo CD from
+`argocd/aws/203403084713/clusters/cbioportal-prod/apps/fusion-annotation` in
+[knowledgesystems-k8s-deployment](https://github.com/knowledgesystems/knowledgesystems-k8s-deployment).
+Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
-builds and deploys all three (MCP server + API to Cloud Run, web UI to
-GitHub Pages) — the API's URL is baked into the web build, and the API's
-CORS allowlist is locked to the Pages origin
-(`https://genome-nexus.github.io`), which is fixed and known in advance. For
-an ad-hoc redeploy between releases (e.g. to pick up a config change),
-trigger [`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml)
-manually. The deployed web UI lives at
-`https://genome-nexus.github.io/fusion-annotation/`; to find the deployed
-API's URL, check the latest
-[`deploy-on-release` workflow run](https://github.com/genome-nexus/fusion-annotation/actions/workflows/deploy-on-release.yml)
-or the Cloud Run console.
+builds [`api/Dockerfile`](api/Dockerfile) and pushes
+`gaojianjiong/fusion-annotation` tagged with the release tag and the commit
+SHA. If it is the newest release, it then moves `latest` to it. The Deployment
+runs `:latest` and [Keel](https://keel.sh) rolls it when it moves, so a release
+reaches production within a few minutes with no further step. To redeploy the
+newest release (for example after a failed run), re-run its workflow from the
+Actions tab. [`publish-images.yml`](.github/workflows/publish-images.yml) can be
+triggered manually to build a SHA-tagged image of any commit for testing; it
+never moves `latest`, so ship changes by publishing a release.
 
-The web UI is published via GitHub Pages' classic branch-based source
-(Settings → Pages → Source: "Deploy from a branch", pointed at `gh-pages`):
-the deploy job builds the SPA from whichever commit was released and pushes
-the built output straight into the `gh-pages` branch. This means the live
-site always reflects exactly what was last released — `main` can keep
-moving ahead with unreleased work without affecting production — and,
-unlike the GitHub-Actions-artifact Pages method, it isn't gated by a GitHub
-Environment deployment-branch policy (which only matches branches, not the
-tag ref that `release` events run on).
+All three share one origin, `https://fusion-annotation.genomenexus.org` (UI at
+`/`, API docs at `/api/docs`, MCP at `/mcp`), so the UI makes same-origin calls
+and needs no CORS setup. The image builds the UI in a Node stage, and
+`api/app.py` mounts the MCP routes and then the UI, last, so `/api/*`, `/mcp`
+and `/health` always win. The MCP session manager is started from the app's
+lifespan; without it every `/mcp` request fails with a 500. The Docker build
+bakes the package version and commit SHA into the UI's footer.
 
 ### Tests
 

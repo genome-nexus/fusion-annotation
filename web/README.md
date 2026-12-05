@@ -26,31 +26,27 @@ npm run dev                # http://localhost:5173, proxies /api to :8080
 
 ## Configuration
 
-`VITE_API_BASE_URL` — base URL of the deployed API (e.g. a Cloud Run URL).
-Vite inlines env vars into the built JS bundle at **build** time, so this
-must be set before `npm run build`, not at container/hosting runtime (there
-is no runtime container for the web UI — see below). See `.env.example`.
+The UI calls the API on its own origin, so there is nothing to configure: the
+API container serves it, and in dev Vite proxies `/api` to a local API.
+`VITE_API_BASE_URL` (see `.env.example`) is only for pointing a build at a
+differently hosted API; Vite inlines it at **build** time, and that API must
+allow the UI's origin via CORS.
 
 ## Build & deploy
 
 ```bash
-npm run build               # outputs to dist/ (base path /fusion-annotation/,
-                            #   matching GitHub Pages project-site serving)
+npm run build               # outputs to dist/
 ```
 
-Deployed to **GitHub Pages** (static hosting, no container) at
-`https://genome-nexus.github.io/fusion-annotation/`, via
-[`deploy-on-release.yml`](../.github/workflows/deploy-on-release.yml)
-(automatic on every published release) or
-[`deploy-api-web.yml`](../.github/workflows/deploy-api-web.yml) (manual
-trigger). Both build with `VITE_API_BASE_URL` set to the just-deployed API's
-Cloud Run URL, then publish `dist/` to the `gh-pages` branch (Pages' classic
-branch-based source — Settings → Pages → Source: "Deploy from a branch").
-That means the live site always reflects exactly the commit that was last
-released or manually redeployed, decoupled from wherever `main` has moved
-on to since. `vite.config.ts` sets `base: '/fusion-annotation/'` for
-production builds specifically because Pages serves a project site under
-that subpath rather than at the domain root.
+The UI has no hosting of its own. [`api/Dockerfile`](../api/Dockerfile) builds
+it in a Node stage and copies `dist/` into the API image, where
+[`api/app.py`](../api/app.py) serves it at the site root
+(`https://fusion-annotation.genomenexus.org/`). It ships with the API on every
+published release through
+[`deploy-on-release.yml`](../.github/workflows/deploy-on-release.yml), so the UI
+and API versions always match. To serve a local build, run
+`npm run build` and then `python api/app.py`; the API picks up `web/dist`
+automatically (override with `FUSION_ANNOTATION_WEB_DIST`).
 
 ## Permalinks
 

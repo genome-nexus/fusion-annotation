@@ -45,7 +45,10 @@ server = ["requests>=2.31", "mcp>=1.9,<2", "starlette>=0.37", "uvicorn>=0.30", "
 # opentelemetry-api<1.46: fastapi>=0.142 calls opentelemetry's _logs.get_logger()
 # with a signature that 1.46.0 does not accept, which makes every request raise
 # TypeError. Drop the cap once fastapi/opentelemetry-api are compatible again.
-api = ["requests>=2.31", "fastapi>=0.110", "opentelemetry-api<1.46", "uvicorn>=0.30", "slowapi>=0.1.9", "anthropic>=0.40"]
+# The api image also serves the MCP server at /mcp (api/app.py imports
+# server/app.py), so this extra carries the server extra's mcp and matplotlib
+# pins too; mcp needs Python >=3.10, so the api needs it as well.
+api = ["requests>=2.31", "fastapi>=0.110", "opentelemetry-api<1.46", "uvicorn>=0.30", "slowapi>=0.1.9", "anthropic>=0.40", "mcp>=1.9,<2", "matplotlib>=3.7"]
 
 [project.urls]
 Homepage = "https://github.com/genome-nexus/fusion-annotation"
