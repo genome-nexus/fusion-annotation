@@ -13,8 +13,9 @@ name: Deploy API + Web
 # minutes.
 #
 # Required secrets:
-#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account with push access
-#                                          to the genomenexus organization
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN -- Docker Hub account (and an access token
+#                                          with Read & Write) that can push to the
+#                                          DOCKERHUB_NAMESPACE below
 #
 # deploy-web-pages pushes the built SPA to the `gh-pages` branch (classic
 # branch-based Pages source configured under Settings -> Pages).
@@ -22,7 +23,7 @@ on:
   workflow_dispatch: {}
 
 env:
-  DOCKERHUB_ORG: genomenexus
+  DOCKERHUB_NAMESPACE: gaojianjiong
   API_URL: https://fusion-annotation.genomenexus.org
 
 jobs:
@@ -49,7 +50,7 @@ jobs:
 
       - name: Build and push image
         run: |
-          BASE="${{ env.DOCKERHUB_ORG }}/${{ matrix.image }}"
+          BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.image }}"
           docker build -f "${{ matrix.dockerfile }}" -t "$BASE:${{ github.sha }}" .
           docker tag "$BASE:${{ github.sha }}" "$BASE:latest"
           docker push "$BASE:${{ github.sha }}"

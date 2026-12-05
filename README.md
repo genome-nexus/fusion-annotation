@@ -472,8 +472,8 @@ The API and MCP server run on Kubernetes, managed by Argo CD from
 [knowledgesystems-k8s-deployment](https://github.com/knowledgesystems/knowledgesystems-k8s-deployment).
 Every published GitHub Release triggers
 [`deploy-on-release.yml`](.github/workflows/deploy-on-release.yml), which
-pushes `genomenexus/fusion-annotation-api` and
-`genomenexus/fusion-annotation-mcp` images tagged with the release tag, the
+pushes `gaojianjiong/fusion-annotation-api` and
+`gaojianjiong/fusion-annotation-mcp` images tagged with the release tag, the
 commit SHA and `latest`, and deploys the web UI to GitHub Pages. The
 Deployments run `:latest` and [Keel](https://keel.sh) rolls them when it moves,
 so a release reaches production within a few minutes with no further step. For
