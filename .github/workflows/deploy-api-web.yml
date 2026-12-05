@@ -124,9 +124,36 @@ jobs:
       cancel-in-progress: false
 
     steps:
+      - name: Check this commit is still the newest release
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          retry() { for _ in 1 2 3; do "$@" && return 0; sleep 5; done; return 1; }
+          # A newer release may have been published while this run waited for the
+          # gh-pages group; it then owns the site. An API failure fails the job.
+          NEWEST=$(retry gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name) || NEWEST=""
+          NEWEST_SHA=""
+          if [ -n "$NEWEST" ]; then
+            NEWEST_SHA=$(retry gh api "repos/${{ github.repository }}/commits/$NEWEST" --jq .sha) || NEWEST_SHA=""
+          fi
+          if [ -z "$NEWEST_SHA" ]; then
+            echo "::error::Could not read the newest release from the GitHub API"
+            exit 1
+          fi
+          if [ "$NEWEST_SHA" = "${{ github.sha }}" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${{ github.sha }} is no longer the newest release ($NEWEST); the web UI was not published"
+            echo "### Superseded by $NEWEST; web UI not published" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.current.outputs.current == 'true'
 
       - name: Check the API is serving
+        if: steps.current.outputs.current == 'true'
         run: |
           # The bundle bakes in $API_URL, so don't publish it unless that host answers
           # and allows the Pages origin. Retries cover DNS, connection and 5xx errors.
@@ -152,22 +179,26 @@ jobs:
           fi
 
       - uses: actions/setup-node@v4
+        if: steps.current.outputs.current == 'true'
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
+        if: steps.current.outputs.current == 'true'
         working-directory: web
         run: npm ci
 
       - name: Read package version
+        if: steps.current.outputs.current == 'true'
         id: pkg_version
         run: |
           VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build (VITE_API_BASE_URL baked in at build time)
+        if: steps.current.outputs.current == 'true'
         working-directory: web
         env:
           VITE_API_BASE_URL: ${{ env.API_URL }}
@@ -176,6 +207,7 @@ jobs:
         run: npm run build
 
       - name: Publish to gh-pages branch
+        if: steps.current.outputs.current == 'true'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -183,6 +215,7 @@ jobs:
           publish_branch: gh-pages
 
       - name: Summary
+        if: steps.current.outputs.current == 'true'
         run: |
           echo "### Web UI deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "- Page URL: https://genome-nexus.github.io/fusion-annotation/" >> "$GITHUB_STEP_SUMMARY"

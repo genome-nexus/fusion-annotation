@@ -482,11 +482,12 @@ pushes `gaojianjiong/fusion-annotation-api` and
 commit SHA. Once both have built, and only if it is the newest release, it
 moves `latest` to them and deploys the web UI to GitHub Pages. The Deployments
 run `:latest` and [Keel](https://keel.sh) rolls them when it moves, so a release
-reaches production within a few minutes with no further step. For an ad-hoc
-deploy between releases, trigger
-[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually. Run on
-`main` it does the same as a release; run on any other ref it only pushes
-SHA-tagged images, and nothing reaches production.
+reaches production within a few minutes with no further step. To redeploy
+the newest release (for example after a failed run), trigger
+[`deploy-api-web.yml`](.github/workflows/deploy-api-web.yml) manually. It
+always pushes SHA-tagged images, but moves `latest` and publishes the web UI
+only when run at the newest release's commit; any other commit stays out of
+production, so ship changes by publishing a release.
 
 The API is served at `https://fusion-annotation.genomenexus.org` (docs at
 `/api/docs`). Its URL is baked into the web build, and its CORS allowlist
