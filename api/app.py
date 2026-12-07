@@ -442,12 +442,12 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     # proxy_headers + forwarded_allow_ips make uvicorn trust X-Forwarded-For
     # from its (only) ingress. Required for get_remote_address-based rate
-    # limiting to actually key on the real client IP rather than Cloud Run's
-    # internal proxy address — without this every caller behind the proxy
-    # would share one rate-limit bucket. "*" is the standard setting Cloud
-    # Run's own docs recommend, since the container is never reachable except
-    # through that trusted proxy. Override via FUSION_ANNOTATION_TRUSTED_PROXIES
-    # (comma-separated) if deploying behind a different/untrusted-by-default setup.
+    # limiting to actually key on the real client IP rather than the ingress
+    # proxy's address -- without this every caller behind the proxy would share
+    # one rate-limit bucket. "*" assumes the container is reachable only through
+    # that proxy (Traefik in Kubernetes). Override via
+    # FUSION_ANNOTATION_TRUSTED_PROXIES (comma-separated) if deploying behind a
+    # different/untrusted-by-default setup.
     forwarded_allow_ips = os.environ.get("FUSION_ANNOTATION_TRUSTED_PROXIES", "*")
     uvicorn.run(app, host="0.0.0.0", port=port,
                 proxy_headers=True, forwarded_allow_ips=forwarded_allow_ips)

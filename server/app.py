@@ -64,7 +64,7 @@ def normalize_allowed_host(entry: str) -> str:
     """Extract a bare ``host[:port]`` from an allowlist entry.
 
     Defensive against a full URL (scheme and/or path) being pasted in by
-    mistake -- e.g. "https://foo.run.app/mcp" instead of "foo.run.app" --
+    mistake -- e.g. "https://example.org/mcp" instead of "example.org" --
     which would otherwise never string-match the bare Host header Starlette
     sees on incoming requests and would silently reject 100% of legitimate
     traffic with a 421 (this exact misconfiguration took the deployed server
@@ -89,13 +89,13 @@ ALLOWED_HOSTS = (
     if _allowed_hosts_env else ["localhost", "127.0.0.1", "testserver"]
 )
 
-# Hard ceiling on a single annotation's wall-clock time, well under Cloud
-# Run's 300s request timeout. Without this, a degraded upstream (Genome
+# Hard ceiling on a single annotation's wall-clock time, well under the
+# ingress's 300s request timeout. Without this, a degraded upstream (Genome
 # Nexus / UCSC / CIViC) causes _request_with_retry's worst case (~130s per
 # call, several calls per annotation) to stack past 300s: the request rides
-# out the full Cloud Run timeout with no result, burning (and billing)
-# instance-time the whole way. Failing fast here bounds the cost per call
-# and gives the caller an actual error instead of a dead connection.
+# out the full timeout with no result, tying up a worker the whole way.
+# Failing fast here bounds the cost per call and gives the caller an actual
+# error instead of a dead connection.
 TOOL_TIMEOUT_SECONDS = float(os.environ.get("FUSION_ANNOTATION_TOOL_TIMEOUT", "60"))
 
 # abandon_on_cancel=True (below) frees the *request* on timeout, but the
@@ -104,8 +104,8 @@ TOOL_TIMEOUT_SECONDS = float(os.environ.get("FUSION_ANNOTATION_TOOL_TIMEOUT", "6
 # default pool only has 40 slots; a burst of degraded-upstream timeouts could
 # fill it with abandoned-but-still-running threads and starve fresh
 # annotations of a slot to even start their own timeout window. Size the pool
-# to Cloud Run's own per-instance concurrency cap (--concurrency, 80 by
-# default) so legitimate concurrent traffic is never queued behind zombies.
+# to 80 concurrent requests per instance so legitimate concurrent traffic is
+# never queued behind zombies.
 THREAD_POOL_CAPACITY = int(os.environ.get("FUSION_ANNOTATION_THREAD_POOL_CAPACITY", "80"))
 _thread_pool_resized = False
 
@@ -361,9 +361,8 @@ class HealthzMiddleware:
     means it gets caught by that middleware first and never reaches the route.
     Wrapping at the ASGI level ensures /health is handled unconditionally.
 
-    Note: Cloud Run intercepts GET /healthz at the infrastructure level and
-    returns a Google-branded 404 before the request reaches the container, so
-    we use /health instead.
+    Note: some hosts (Cloud Run, which this used to run on) intercept GET
+    /healthz before it reaches the container, so we use /health instead.
     """
 
     def __init__(self, app):

@@ -63,7 +63,7 @@ def normalize_assembly(name: str | None) -> str:
     return _ASSEMBLY_ALIASES[key]
 
 # Ensembl's REST API is noticeably less reliable from shared cloud NAT egress
-# IPs (Cloud Run, etc.) than from a residential/office IP — transient 500s,
+# IPs (cloud hosting, etc.) than from a residential/office IP — transient 500s,
 # 503s, and read timeouts are common even though the service is otherwise up.
 # Retry transient failures a few times with exponential backoff before giving
 # up; a 4xx (bad gene symbol, etc.) is a real error and is not retried.
