@@ -1,5 +1,7 @@
-# Build the web UI. Its API calls are same-origin, so no API URL is baked in.
-FROM node:20-slim AS web
+# Build the web UI. Its API calls are same-origin, so no API URL is baked in. The
+# output is plain static files, so this stage always runs on the build machine's own
+# architecture instead of being emulated for each target platform.
+FROM --platform=$BUILDPLATFORM node:20-slim AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./

@@ -1,7 +1,7 @@
 name: Deploy on release
 
 # Fires whenever a GitHub Release is published (not just drafted).
-# Publishes the one fusion-annotation image to Docker Hub, tagged with the release
+# Publishes the one fusion-annotation image (linux/amd64 and linux/arm64) to Docker Hub, tagged with the release
 # tag and the commit SHA. It serves the REST API, the web UI and the MCP server
 # (see api/Dockerfile and api/app.py). The Deployment in
 # knowledgesystems-k8s-deployment
@@ -30,6 +30,8 @@ on:
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
   IMAGE: fusion-annotation
+  # One multi-arch image, so the Deployment can run on x86 or Graviton (arm64) nodes.
+  PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
   publish-images:
@@ -46,6 +48,11 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # QEMU runs the arm64 half of the build on the amd64 runner.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build and push image
         env:
           TAG: ${{ github.ref_name }}
@@ -53,14 +60,11 @@ jobs:
           BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
           # The version and commit are shown in the web UI's footer.
           VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-          docker build -f api/Dockerfile \
+          docker buildx build -f api/Dockerfile --platform "$PLATFORMS" \
             --build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}" \
-            -t "$BASE:${{ github.sha }}" .
-          docker tag "$BASE:${{ github.sha }}" "$BASE:$TAG"
-          docker push "$BASE:${{ github.sha }}"
-          docker push "$BASE:$TAG"
+            -t "$BASE:${{ github.sha }}" -t "$BASE:$TAG" --push .
           echo "### Released $TAG -- ${{ env.IMAGE }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: \`$BASE:$TAG\` (\`${{ github.sha }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:$TAG\` (\`${{ github.sha }}\`), $PLATFORMS" >> "$GITHUB_STEP_SUMMARY"
 
   promote-latest:
     needs: publish-images
