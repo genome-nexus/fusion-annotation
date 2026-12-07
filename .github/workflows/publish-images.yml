@@ -1,6 +1,6 @@
 name: Publish images
 
-# Manual trigger only -- builds the image (REST API, web UI and MCP server) from
+# Manual trigger only -- builds the multi-arch image (amd64 + arm64; REST API, web UI and MCP server) from
 # the selected commit and pushes it to Docker Hub tagged with the commit SHA,
 # e.g. to test a branch with `docker run`. It never moves `latest`,
 # so nothing reaches production; ship changes by publishing a release
@@ -16,6 +16,7 @@ on:
 env:
   DOCKERHUB_NAMESPACE: gaojianjiong
   IMAGE: fusion-annotation
+  PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
   publish-images:
@@ -30,13 +31,17 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # QEMU runs the arm64 half of the build on the amd64 runner.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build and push image
         run: |
           BASE="${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE }}"
           VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
-          docker build -f api/Dockerfile \
+          docker buildx build -f api/Dockerfile --platform "$PLATFORMS" \
             --build-arg "VITE_APP_VERSION=$VERSION" --build-arg "VITE_COMMIT_SHA=${{ github.sha }}" \
-            -t "$BASE:${{ github.sha }}" .
-          docker push "$BASE:${{ github.sha }}"
+            -t "$BASE:${{ github.sha }}" --push .
           echo "### ${{ env.IMAGE }} published" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: \`$BASE:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$BASE:${{ github.sha }}\` ($PLATFORMS)" >> "$GITHUB_STEP_SUMMARY"
