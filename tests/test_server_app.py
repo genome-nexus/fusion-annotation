@@ -93,8 +93,8 @@ def test_annotate_gene_fusion_include_diagram_false_skips_image(_use_static_prov
 
 
 def test_annotate_gene_fusion_times_out_on_stuck_upstream(monkeypatch):
-    """A degraded upstream must fail fast, not ride out the ingress's 300s
-    request timeout tying up a worker the whole way -- see the cost
+    """A degraded upstream must fail fast, not outlive any proxy timeout in
+    front of the server while tying up a worker -- see the cost
     investigation in issue #44."""
     import time
 
@@ -120,7 +120,7 @@ def test_annotate_gene_fusion_resizes_thread_pool_once(monkeypatch):
     own retries finish, still holding a slot in anyio's shared thread pool
     (default capacity 40). A burst of degraded-upstream timeouts could otherwise
     fill that pool with zombies and starve fresh annotations of a slot to even
-    start -- size it to the per-instance concurrency cap (80) up front."""
+    start -- size it generously (80 slots) up front."""
     import anyio.to_thread
 
     monkeypatch.setattr(app, "_thread_pool_resized", False)

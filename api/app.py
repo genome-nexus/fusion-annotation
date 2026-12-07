@@ -444,10 +444,11 @@ if __name__ == "__main__":
     # from its (only) ingress. Required for get_remote_address-based rate
     # limiting to actually key on the real client IP rather than the ingress
     # proxy's address -- without this every caller behind the proxy would share
-    # one rate-limit bucket. "*" assumes the container is reachable only through
-    # that proxy (Traefik in Kubernetes). Override via
-    # FUSION_ANNOTATION_TRUSTED_PROXIES (comma-separated) if deploying behind a
-    # different/untrusted-by-default setup.
+    # one rate-limit bucket. "*" trusts X-Forwarded-For from any peer, so it is
+    # only safe if the container is reachable solely through that proxy; the
+    # deployment does not enforce that here, so a caller that reaches the pod
+    # directly can spoof its address. Override via FUSION_ANNOTATION_TRUSTED_PROXIES
+    # (comma-separated) to trust only specific proxies.
     forwarded_allow_ips = os.environ.get("FUSION_ANNOTATION_TRUSTED_PROXIES", "*")
     uvicorn.run(app, host="0.0.0.0", port=port,
                 proxy_headers=True, forwarded_allow_ips=forwarded_allow_ips)

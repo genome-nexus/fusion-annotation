@@ -89,11 +89,13 @@ ALLOWED_HOSTS = (
     if _allowed_hosts_env else ["localhost", "127.0.0.1", "testserver"]
 )
 
-# Hard ceiling on a single annotation's wall-clock time, well under the
-# ingress's 300s request timeout. Without this, a degraded upstream (Genome
-# Nexus / UCSC / CIViC) causes _request_with_retry's worst case (~130s per
-# call, several calls per annotation) to stack past 300s: the request rides
-# out the full timeout with no result, tying up a worker the whole way.
+# Hard ceiling on a single annotation's wall-clock time. Without this, a
+# degraded upstream (Genome Nexus / UCSC / CIViC) causes
+# _request_with_retry's worst case (~130s per call, several calls per
+# annotation) to stack to many minutes: the request outlives any proxy
+# timeout in front of the server and ties up a worker the whole way, with no
+# result. This is the only bound on a request's duration that the app itself
+# enforces, so keep it below the shortest timeout of any proxy in front.
 # Failing fast here bounds the cost per call and gives the caller an actual
 # error instead of a dead connection.
 TOOL_TIMEOUT_SECONDS = float(os.environ.get("FUSION_ANNOTATION_TOOL_TIMEOUT", "60"))
@@ -104,8 +106,8 @@ TOOL_TIMEOUT_SECONDS = float(os.environ.get("FUSION_ANNOTATION_TOOL_TIMEOUT", "6
 # default pool only has 40 slots; a burst of degraded-upstream timeouts could
 # fill it with abandoned-but-still-running threads and starve fresh
 # annotations of a slot to even start their own timeout window. Size the pool
-# to 80 concurrent requests per instance so legitimate concurrent traffic is
-# never queued behind zombies.
+# comfortably above the expected concurrent load (80 slots; nothing else caps
+# concurrency per instance) so legitimate traffic is not queued behind zombies.
 THREAD_POOL_CAPACITY = int(os.environ.get("FUSION_ANNOTATION_THREAD_POOL_CAPACITY", "80"))
 _thread_pool_resized = False
 
@@ -361,8 +363,8 @@ class HealthzMiddleware:
     means it gets caught by that middleware first and never reaches the route.
     Wrapping at the ASGI level ensures /health is handled unconditionally.
 
-    Note: some hosts (Cloud Run, which this used to run on) intercept GET
-    /healthz before it reaches the container, so we use /health instead.
+    Note: /health is used rather than /healthz because some hosting platforms
+    reserve /healthz and answer it before it reaches the container.
     """
 
     def __init__(self, app):
