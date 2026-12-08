@@ -7,7 +7,7 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web ./
-ARG VITE_APP_VERSION=dev
+ARG VITE_APP_VERSION=
 ARG VITE_COMMIT_SHA=
 ENV VITE_APP_VERSION=$VITE_APP_VERSION VITE_COMMIT_SHA=$VITE_COMMIT_SHA
 RUN npm run build
