@@ -541,8 +541,13 @@ def annotate_effect(five: Transcript, three: Transcript,
     fusion_cds = five.cds[:five_cds_end] + three.cds[three_cds_start - 1:]
     prot_full = translate(fusion_cds)
     core = prot_full.split('*')[0]                 # up to first stop
-    internal_stops = core.count('*')
     in_frame = (len(fusion_cds) % 3 == 0)
+    # Count premature stop codons in the full translation of the reconstructed
+    # fusion CDS, excluding the 3' partner's natural terminal stop (which only
+    # aligns with the final translated codon when the fusion CDS is in-frame).
+    internal_stops = (
+        prot_full[:-1] if in_frame and prot_full.endswith('*') else prot_full
+    ).count('*')
 
     five_complete_codons = five_cds_end // 3
     remainder = five_cds_end % 3
