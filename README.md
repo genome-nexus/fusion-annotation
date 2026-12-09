@@ -323,8 +323,9 @@ The transcript fields are optional and default to each gene's canonical Ensembl
 transcript. The response echoes, under a `resolved` block, the genome build, the
 transcript actually used for each partner, and how each breakpoint was
 interpreted; a `warnings` list flags a known oncogenic gene pair that reconstructs
-out-of-frame (usually a sign of a wrong exon number or isoform rather than a real
-frameshift):
+out-of-frame (including in-frame-length junctions where a counted premature
+internal stop produces `in_frame: true` with `frame_status: "out-of-frame"`,
+usually a sign of a wrong exon number or isoform rather than a real frameshift):
 
 ```json
 {
