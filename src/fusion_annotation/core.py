@@ -538,15 +538,29 @@ def annotate_effect(five: Transcript, three: Transcript,
     five_cds_end     : 1-based CDS coord (inclusive) of the last 5'-partner base kept.
     three_cds_start  : 1-based CDS coord of the first 3'-partner base kept.
     """
-    fusion_cds = five.cds[:five_cds_end] + three.cds[three_cds_start - 1:]
+    five_cds_prefix = five.cds[:five_cds_end]
+    three_cds_offset = three_cds_start - 1
+    three_cds_suffix = three.cds[three_cds_offset:]
+    fusion_cds = five_cds_prefix + three_cds_suffix
     prot_full = translate(fusion_cds)
     core = prot_full.split('*')[0]                 # up to first stop
     in_frame = (len(fusion_cds) % 3 == 0)
     # Count premature stop codons in the full translation of the reconstructed
-    # fusion CDS, excluding the 3' partner's natural terminal stop (which only
-    # aligns with the final translated codon when the fusion CDS is in-frame).
+    # fusion CDS, excluding the final '*' ONLY when its translated nucleotide
+    # span is exactly the 3' partner's intact natural terminal stop codon
+    # (wholly inside the retained 3' CDS suffix, the last codon of the 3' CDS,
+    # and in the 3' partner's own reading frame).
+    final_codon_start = 3 * (len(prot_full) - 1)
+    three_codon_start = three_cds_offset + (final_codon_start - len(five_cds_prefix))
+    ends_with_three_natural_stop = (
+        prot_full.endswith('*')
+        and three_cds_offset >= 0
+        and final_codon_start >= len(five_cds_prefix)
+        and three_codon_start % 3 == 0
+        and three_codon_start + 3 == len(three.cds)
+    )
     internal_stops = (
-        prot_full[:-1] if in_frame and prot_full.endswith('*') else prot_full
+        prot_full[:-1] if ends_with_three_natural_stop else prot_full
     ).count('*')
 
     five_complete_codons = five_cds_end // 3
@@ -908,8 +922,13 @@ def _sanity_warnings(five_gene: str, three_gene: str,
                   "Re-check the exon numbers against the pinned transcripts, or supply "
                   "genomic breakpoints (five_genomic/three_genomic) to remove "
                   "exon-numbering ambiguity between isoforms.")
+        detail = (
+            f" (in_frame=true with {fp.internal_stops} premature internal stop"
+            f"{'s' if fp.internal_stops != 1 else ''})"
+            if fp.in_frame and fp.internal_stops > 0 else ""
+        )
         warnings.append(
             f"{fp.categorical_key()} is a known oncogenic fusion pair but this breakpoint "
-            f"reconstructs as '{fp.frame_status}'. This often means the breakpoints or "
+            f"reconstructs as '{fp.frame_status}'{detail}. This often means the breakpoints or "
             f"transcript isoforms do not match the assayed fusion. {remedy}")
     return warnings

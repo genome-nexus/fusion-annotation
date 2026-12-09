@@ -42,6 +42,80 @@ def test_in_frame_no_premature_stops():
     assert fp.fusion_length == 5
 
 
+def test_in_frame_full_three_cds_natural_terminal_stop_excluded():
+    """3' CDS ending in its natural terminal stop, fully retained and in frame -> 0 internal stops."""
+    # 5' kept: ATG GCT (M A)
+    # 3' kept (full CDS, from pos 1): ATG GGC TTT TAA (M G F *)
+    # fusion CDS: ATG GCT ATG GGC TTT TAA -> M A M G F *
+    five = _tx("FIVE", "ATGGCTAAATAA")
+    three = _tx("THREE", "ATGGGCTTTTAA")
+
+    fp = annotate_effect(five, three, five_cds_end=6, three_cds_start=1)
+
+    assert fp.in_frame is True
+    assert fp.internal_stops == 0
+    assert fp.frame_status == "in-frame"
+    assert fp.fusion_protein_seq == "MAMGF"
+    assert fp.fusion_length == 5
+
+
+def test_in_frame_final_hybrid_stop_with_stopless_three_cds():
+    """Final '*' formed by a hybrid junction codon with a stop-less 3' CDS must be counted."""
+    # Repro: 5' kept (4 nt): ATG T
+    # 3' CDS (stop-less, 6 nt): ATG AAA, kept from pos 5 (2 nt): AA
+    # fusion CDS (6 nt, in-frame length): ATG TAA -> M *
+    five = _tx("FIVE", "ATGTTTGGCTAA")
+    three = _tx("THREE", "ATGAAA")
+
+    fp = annotate_effect(five, three, five_cds_end=4, three_cds_start=5)
+
+    assert fp.in_frame is True
+    assert fp.hybrid_codon is True
+    assert fp.junction_residue is None
+    assert fp.internal_stops == 1
+    assert fp.frame_status != "in-frame"
+    assert fp.frame_status == "out-of-frame"
+    assert fp.fusion_protein_seq == "M"
+    assert fp.fusion_length == 1
+
+
+def test_in_frame_final_hybrid_stop_straddling_three_natural_stop_is_counted():
+    """A hybrid junction codon built from only the last 2 nt of the 3' stop is not intact and is counted."""
+    # 5' kept (4 nt): ATG T
+    # 3' CDS (9 nt, ends in natural TAA): ATG GGC TAA, kept from pos 8 (2 nt): AA
+    # fusion CDS (6 nt): ATG TAA -> M * (stop straddles junction, not wholly in 3' suffix)
+    five = _tx("FIVE", "ATGTTTGGCTAA")
+    three = _tx("THREE", "ATGGGCTAA")
+
+    fp = annotate_effect(five, three, five_cds_end=4, three_cds_start=8)
+
+    assert fp.in_frame is True
+    assert fp.hybrid_codon is True
+    assert fp.internal_stops == 1
+    assert fp.frame_status == "out-of-frame"
+    assert fp.fusion_protein_seq == "M"
+    assert fp.fusion_length == 1
+
+
+def test_in_frame_shifted_final_stop_in_incomplete_three_cds_is_counted():
+    """A final '*' wholly in the 3' suffix but out of the 3' partner's own frame must be counted."""
+    # 5' kept (4 nt): ATG T
+    # 3' CDS (8 nt, CDS-incomplete, not a multiple of 3): ATG GCT AA
+    # 3' kept from pos 4 (5 nt): GCT AA
+    # fusion CDS (9 nt, in-frame length): ATG TGC TAA -> M C *
+    # TAA sits at 3' CDS indices [5:8], which is out of 3's own frame (5 % 3 == 2).
+    five = _tx("FIVE", "ATGTTTGGCTAA")
+    three = _tx("THREE", "ATGGCTAA")
+
+    fp = annotate_effect(five, three, five_cds_end=4, three_cds_start=4)
+
+    assert fp.in_frame is True
+    assert fp.internal_stops == 1
+    assert fp.frame_status == "out-of-frame"
+    assert fp.fusion_protein_seq == "MC"
+    assert fp.fusion_length == 2
+
+
 def test_in_frame_premature_stop_at_hybrid_junction():
     """In-frame fusion whose hybrid junction codon is a stop codon -> internal_stops == 1."""
     # 5' kept (4 nt): ATG T
